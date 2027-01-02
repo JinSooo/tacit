@@ -1,5 +1,5 @@
 import { computed, effect, signal } from "nsh";
-import { invoke } from "../bridge";
+import { invoke, onMac } from "../bridge";
 import { t as l } from "../session";
 import type { ModelConfig, ModelTiers } from "../settingsTypes";
 import { Button, Field, Footer, Group, Hint, Label, Modal, Row, Setting, Space, Toggle } from "../ui/Controls";
@@ -9,6 +9,7 @@ import { keyAddress } from "./keyAddress";
 type Options = {
   save: boolean | null;
   selected: string;
+  showRetention?: boolean;
   days: number;
   revision: number;
   local: boolean;
@@ -200,7 +201,7 @@ export function VisualSettings() {
   }
   return (
     <>
-      {data() ? (
+      {data() && data()?.showRetention !== false ? (
         <Group rows>
           {data()?.days !== 0 ? (
             <Setting title={days}>
@@ -233,7 +234,7 @@ export function VisualSettings() {
             <Space />
             <Button
               id="clear-images"
-              label={l("清除本机截图…", "Clear all saved screenshots on this PC…")}
+              label={l("清除本机截图…", onMac() ? "Clear all saved screenshots on this Mac…" : "Clear all saved screenshots on this PC…")}
               kind="danger"
               disabled={busy()}
               onPress={() => {
@@ -242,6 +243,9 @@ export function VisualSettings() {
               }}
             />
           </Row>
+          {onMac() && data()?.save && data()?.failed ? (
+            <Hint danger>{l("截图处理失败，请检查本机空间、钥匙串和图片理解设置。", "Check storage, Keychain and image understanding settings.")}</Hint>
+          ) : null}
           {cleared() && !error() ? (
             <Hint>{l("已清除截图，文字记录保留。", "Screenshots cleared. Text records were kept.")}</Hint>
           ) : null}

@@ -1,11 +1,16 @@
 package top.jinso.tacit.ui
 
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import org.junit.Assert.*
@@ -24,6 +29,97 @@ import top.jinso.tacit.i18n.UiStrings
 /** Synthetic permission result, sample and audio index. Never start capture, access a vault or open system settings. */
 class FirstRecordingTest {
     @get:Rule val compose = createComposeRule()
+
+    @Test fun updatingAnAdjacentSummaryKeepsTheOpenActivityMenu() = checkActivityMenu(selected = 0)
+
+    @Test fun updatingTheSummaryAboveAnOpenMenuKeepsItsOwner() = checkActivityMenu(selected = 1)
+
+    private fun checkActivityMenu(selected: Int) {
+        var summary by mutableStateOf<String?>(null)
+        val actions = LocalActivityMenuActions({ _, _ -> fail() }, { fail() }, { fail() })
+        val record = HistoryRecord("map", "android.audio", "对话", "我：九点在北门集合。",
+            1000L, 61_000L, null, "normal", null, 0)
+        val scene = AudioConversation("garden", 1000, 61_000, listOf("map-clip"), listOf(record.id))
+        val row = phoneConversationRows(listOf(scene), mapOf(record.id to record)).single()
+        lateinit var edit: String
+        compose.setContent {
+            ProvideUiLocalization {
+                TacitTheme(Appearance(DisplayMode.LIGHT, ThemeAccent.JADE)) {
+                    edit = uiStrings().text(R.string.activity_rewrite)
+                    val owner = ReaderRow("entry", "北门集合", "09:00", label = "北门集合")
+                    val other = ReaderRow("entry", "路线", if (selected == 0) "08:00" else "10:00", detail = summary)
+                    val rows = if (selected == 0) listOf(owner, other) else listOf(other, owner)
+                    ReaderBlock(rows) { index, height ->
+                        if (index == selected) RecordedConversation(row, null, { fail() }, Modifier,
+                            false, true, null, row.activityTarget(), actions, preview = owner, rowHeight = height)
+                        else if (height != null) Text(other.detail ?: "待整理")
+                    }
+                }
+            }
+        }
+        val button = compose.onNodeWithContentDescription("北门集合")
+        compose.waitUntil(8_000) { button.isDisplayed() }
+        button.performTouchInput { longClick() }
+        compose.onNodeWithText(edit).assertIsDisplayed()
+        compose.runOnIdle { summary = "沿步道向西走，到桥头后折返。" }
+        compose.waitUntil(8_000) { compose.onNodeWithText(summary!!).isDisplayed() }
+        compose.onNodeWithText(edit).assertIsDisplayed()
+    }
+
+    @Test fun narrowRecordingPromptKeepsConsentBeforeTheOnlyStartAction() {
+        var started = 0
+        var introduction by mutableStateOf(false)
+        lateinit var labels: UiStrings
+        compose.setContent {
+            ProvideUiLocalization {
+                TacitTheme(Appearance(DisplayMode.DARK, ThemeAccent.JADE)) {
+                    labels = uiStrings()
+                    val density = Density(LocalDensity.current.density, 1.6f)
+                    CompositionLocalProvider(LocalDensity provides density) {
+                        Box(Modifier.width(280.dp)) {
+                            RecordingPrompt(labels.text(R.string.recording_off), true, { started++ }, introduction)
+                        }
+                    }
+                }
+            }
+        }
+        val consent = compose.onNodeWithText(labels.text(R.string.recording_consent))
+        val start = compose.onNodeWithText(labels.text(R.string.turn_on))
+        val heading = compose.onNodeWithText(labels.text(R.string.recording_off))
+        val note = consent.assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        assertEquals(heading.fetchSemanticsNode().boundsInRoot.left, note.left, 1f)
+        assertTrue(start.assertIsDisplayed().fetchSemanticsNode().boundsInRoot.top >= note.bottom)
+        start.performClick()
+        compose.runOnIdle { assertEquals(1, started); introduction = true }
+        consent.assertIsDisplayed()
+        start.assertIsDisplayed().assertHasClickAction().performClick()
+        compose.runOnIdle { assertEquals(2, started) }
+    }
+
+    @Test fun aLocalRowKeepsItsRecordingMarkAndOpensWhenTheReaderTimesOut() {
+        val sentence = "花展在北门集合。"
+        val record = HistoryRecord("map", "android.audio", "对话", sentence,
+            1000L, 61_000L, null, "normal", null, 0)
+        val scene = AudioConversation("garden", 1000, 61_000, listOf("map-clip"), listOf(record.id))
+        val row = phoneConversationRows(listOf(scene), mapOf(record.id to record)).single()
+        lateinit var labels: UiStrings
+        var opened = emptyList<HistoryRecord>()
+        compose.setContent {
+            ProvideUiLocalization {
+                TacitTheme(Appearance(DisplayMode.DARK, ThemeAccent.JADE)) {
+                    labels = uiStrings()
+                    // A known preview with no NSH height is the native timeout path.
+                    RecordedConversation(row, null, { opened = it }, Modifier, false, true, null, null,
+                        LocalActivityMenuActions({ _, _ -> fail() }, { fail() }, { fail() }),
+                        preview = ReaderRow("entry", sentence, "09:12", sources = listOf("recording")))
+                }
+            }
+        }
+        compose.onNodeWithContentDescription(labels.text(R.string.recording), useUnmergedTree = true)
+            .assertIsDisplayed()
+        compose.onNodeWithText(sentence).assertHasClickAction().performClick()
+        compose.runOnIdle { assertEquals(listOf(record.id), opened.map { it.id }) }
+    }
 
     @Test fun pendingCleanupExplainsALongPressButLeavesTheTranscriptReadable() {
         val sentence = "册子改在周三取。"

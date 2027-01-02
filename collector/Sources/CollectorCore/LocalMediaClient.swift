@@ -85,11 +85,15 @@ package struct LocalMediaClient: Sendable {
   }
 
   package func items(for record: String) async throws -> [ImportedMedia] {
+    try await itemMetadata(for: record).items
+  }
+
+  package func itemMetadata(for record: String) async throws -> (items: [ImportedMedia], body: Data) {
     struct Info: Decodable { let items: [ImportedMedia] }
     let data = try await request(mediaPath(record))
     let items = try HubJSON.decoder().decode(Info.self, from: data).items
     guard items.allSatisfy({ ImportedMedia.validID($0.id) }) else { throw Self.badResponse }
-    return items
+    return (items, data)
   }
 
   package func group(ids: [String]) async throws -> [ImportedMedia] {

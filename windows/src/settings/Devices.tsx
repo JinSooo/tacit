@@ -1,4 +1,5 @@
 import { computed, signal, View } from "nsh";
+import { onMac } from "../bridge";
 import { api, RequestError } from "../api";
 import { pairingExpired } from "../captureStatus";
 import { relativeTime } from "../dates";
@@ -103,7 +104,7 @@ export function Devices() {
   const firewall = read(api.deviceFirewall, {
     key,
     interval: 60_000,
-    enabled: () => canEdit() && local() && others().length > 0 && !!data()?.lan.open,
+    enabled: () => !onMac() && canEdit() && local() && others().length > 0 && !!data()?.lan.open,
   });
   const changed = () => {
     list.reload();

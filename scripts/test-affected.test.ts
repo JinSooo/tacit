@@ -330,3 +330,39 @@ test("Rust edits advertise a Windows-only check from the repository root", () =>
     expect(plan).toContain("bun run --cwd windows build && cargo test --manifest-path windows/src-tauri/Cargo.toml --locked --lib");
   }
 });
+
+test("Mac NSH host and shared reading modules select desktop coverage", () => {
+  const existing = {
+    "collector/Tests/CollectorTests/MacReaderTests.swift": "@Suite struct MacReaderTests { @Test func disallowsStaleAction() {} }",
+    "collector/Tests/CollectorTests/Other.swift": "@Test func unrelated() {}",
+  };
+  for (const path of ["windows/Mac.tsx", "collector/NSH/src/lib.rs", "packages/tacit-ui/reading/selection.ts"]) {
+    const plan = planFor({ [path]: "// fixture" }, existing);
+    expect(plan).toContain("MacReaderTests");
+    expect(plan).not.toContain("unrelated");
+    if (path.startsWith("packages/")) expect(plan).toContain("bun run --cwd windows typecheck");
+  }
+});
+
+test("phone bytecode is checked independently from desktop-only UI", () => {
+  const mobile = planFor({ "packages/tacit-ui/mobile/App.tsx": "export {}" });
+  expect(mobile).toContain("bun scripts/mobile-ui.ts check");
+  expect(mobile).not.toContain("bun run --cwd windows typecheck");
+  const glyph = planFor({ "android/app/src/main/res/drawable/src_device_mobile.xml": "<vector />" });
+  expect(glyph).toContain("bun scripts/mobile-ui.ts check");
+  const shared = planFor({ "packages/tacit-ui/theme/colors.ts": "export {}" });
+  expect(shared).toContain("bun scripts/mobile-ui.ts check");
+  expect(shared).toContain("bun run --cwd windows typecheck");
+});
+
+test("a locked phone runtime change exercises the Android and iPhone hosts", () => {
+  for (const path of ["native/nsh-mobile/src/lib.rs", "native/nsh-mobile/Cargo.lock", "scripts/mobile-runtime.ts"]) {
+    const plan = planFor({ [path]: "// changed" });
+    expect(plan).toContain("bun scripts/mobile-ui.ts check");
+    expect(plan).toContain(":app:testDebugUnitTest");
+    if (process.platform === "darwin") {
+      expect(plan).toContain("bun scripts/mobile-ui.ts ios ios/.build/nsh iphonesimulator");
+      expect(plan).toContain("build-for-testing");
+    }
+  }
+});

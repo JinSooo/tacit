@@ -18,9 +18,9 @@ test("a suggestion is only a reference and using the name never saves a new voic
   await a.waitFor("text:named 小满");
 });
 
-test("existing scene names can be explicitly taught without a new alias revision", async () => {
-  const a = await open("./FamiliarVoices.tsx", { ...view,
-    host: { params: { english: true, named: true } } });
+test("existing scene names can be explicitly taught without a new alias revision on Mac", async () => {
+  const a = await open("./FamiliarVoices.tsx", { ...view, platform: "macos",
+    host: { params: { mac: true, preferences: {}, english: true, named: true } } });
   await a.press("id:open-speaker");
   await a.waitFor("id:voice-remember");
   expect(a.layout("id:voice-use-name")).toBeNull();
@@ -119,9 +119,9 @@ test("an unavailable directory supports retry and a lost connection withdraws na
   expect(a.layout("id:voice-manage-prior")).toBeNull();
 });
 
-test("the audio page and privacy settings open the same grouped directory", async () => {
-  const a = await open("./FamiliarVoices.tsx", { ...view,
-    host: { params: { many: true, english: true } } });
+test("the audio page and privacy settings open the same grouped directory on a Mac", async () => {
+  const a = await open("./FamiliarVoices.tsx", { ...view, platform: "macos",
+    host: { params: { mac: true, preferences: {}, many: true, english: true } } });
   await a.press("id:open-audio");
   await a.waitFor("id:saved-voices");
   await a.press("id:saved-voices");

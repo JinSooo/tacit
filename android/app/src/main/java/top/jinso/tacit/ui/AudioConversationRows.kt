@@ -128,7 +128,10 @@ internal fun List<OwnWords>.excerpt(): String =
 /** The standalone row belongs to its first day. A later day can link back via its own records. */
 internal class LocalConversationDays(
     rows: List<AudioConversationRow>, private val zone: ZoneId, media: List<MediaItem> = emptyList(),
+    private val window: RecordingWindow? = null,
 ) {
+    fun ready(date: LocalDate) = window?.shows(date, zone) != false
+
     val imports = media.groupBy { it.batch.groupId }.values.map { PhoneTimelineEntry.Imported(it.sortedBy(MediaItem::order)) }
         .groupBy { it.start.atZone(zone).toLocalDate() }
     private fun dateOf(time: Long) = Instant.ofEpochMilli(time).atZone(zone).toLocalDate()
@@ -164,6 +167,7 @@ internal class LocalConversationDays(
         date: LocalDate, day: LocalTimelineDay?, localRootIds: Set<String>,
         visibleDevice: String?, phone: String,
     ): List<PhoneTimelineEntry> {
+        if (window?.includes(date, zone) == false) return emptyList()
         val showPhone = visibleDevice == null || visibleDevice == phone
         val shown = day?.on(visibleDevice)
         val entries = phoneTimelineEntries(

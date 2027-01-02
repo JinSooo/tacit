@@ -39,9 +39,21 @@ const isAgentRule = (file: string) =>
 // ---------- Bun ----------
 // Frozen areas stay out of verify, so they stay out of here too.
 const frozen = /^(web|experiments)\//;
-const windowsConfig = (file: string) => file === "scripts/windows-test-setup.ts" ||
+const windowsConfig = (file: string) => file === "scripts/windows-test-setup.ts" || file === "scripts/nsh-sdk.ts" ||
   /^windows\/(?:App\.tsx|nsh\.json|scripts\/(?:nsh|test)\.ts|package\.json|bun\.lock|bunfig\.toml|tsconfig.*\.json)$/.test(file);
-const windowsUI = (file: string) => windowsConfig(file) || /^windows\/(?:src|tests)\//.test(file);
+const mobileUI = (file: string) => file.startsWith("packages/tacit-ui/mobile/");
+const sharedUI = (file: string) => file.startsWith("packages/tacit-ui/") && !mobileUI(file);
+const mobileRuntime = (file: string) => file.startsWith("native/nsh-mobile/") || file === "scripts/mobile-runtime.ts";
+const mobileBuild = (file: string) => mobileUI(file) || mobileRuntime(file) || file === "scripts/mobile-ui.ts" || file === "scripts/mobile-style.ts" ||
+  file === "scripts/nsh-sdk.ts" || file === "packages/record/agent-tools.ts" ||
+  file === "android/app/src/main/assets/licenses/phosphor/LICENSE.txt" ||
+  /^android\/app\/src\/main\/res\/drawable\/src_(chat_circle_dots|device_mobile|terminal_window)\.xml$/.test(file) ||
+  file.startsWith("packages/tacit-ui/theme/") || /^windows\/src\/assets\/(sources|logos)\//.test(file);
+const windowsUI = (file: string) => windowsConfig(file) || sharedUI(file) || /^windows\/(?:src|tests)\//.test(file);
+// Desktop readers share NSH content, but have separate host entrypoints.
+const macDesktopUI = (file: string) => sharedUI(file) || file === "windows/Mac.tsx" ||
+  file.startsWith("collector/NSH/") || file.startsWith("collector/Sources/CTacitNSH/") ||
+  (file.startsWith("windows/src/") && !file.includes(".test.")) || windowsConfig(file);
 const typeScript = /\.[cm]?[jt]sx?$/;
 const bunScope = (file: string) => typeScript.test(file) && !frozen.test(file) && !file.includes("node_modules/");
 const tsFiles = tracked.filter(bunScope);
@@ -168,7 +180,8 @@ function swiftTestIds(text: string): string[] {
 
 function swiftTestsFor(files: string[]): { filter: string[] } | "all" | "build" | null {
   const relevant = files.filter(file => file.startsWith(`${swiftDir}/`) || file.startsWith("schema/fixtures/"));
-  if (!relevant.length) return null;
+  const desktop = files.some(macDesktopUI);
+  if (!relevant.length && !desktop) return null;
   if (relevant.some(swiftGlobal)) return "all";
   // Several changed sources can select the same target. Read each test at most once.
   const contents = new Map<string, string>();
@@ -177,7 +190,12 @@ function swiftTestsFor(files: string[]): { filter: string[] } | "all" | "build" 
     return contents.get(file)!;
   }
   const selected = new Set<string>();
-  let build = false;
+  if (desktop) {
+    for (const test of swiftTests) {
+      if (/\/(MacReaderTests|TacitCommandTests|MediaRenderingTests)\.swift$/.test(test)) selected.add(test);
+    }
+  }
+  let build = desktop;
   for (const file of relevant) {
     const exists = existsSync(join(root, file));
     if (file.startsWith(`${swiftDir}/Tests/`)) {
@@ -312,6 +330,9 @@ type Step = { label: string; cmd: string[]; cwd?: string; env?: Record<string, s
 const steps: Step[] = [];
 if (rulesTouched) steps.push({ label: "agent rules", cmd: ["bun", "scripts/check-agent-rules.ts"] });
 if (typesTouched) steps.push({ label: "types", cmd: ["bun", "x", "tsc", "--noEmit"] });
+if (changed.some(mobileBuild)) {
+  steps.push({ label: "mobile NSH bundle", cmd: ["bun", "scripts/mobile-ui.ts", "check"] });
+}
 const bun = bunTestsFor(changed);
 if (changed.some(windowsUI) || bun === "all" || bun.some(file => file.startsWith("windows/"))) {
   steps.push({ label: "Windows UI types", cmd: ["bun", "run", "--cwd", "windows", "typecheck"] });
@@ -350,7 +371,8 @@ if (changed.some(file => /^(?:collector\/(?:Sources\/Collector|Tests)|windows|sc
   steps.push({ label: "Windows parity", cmd: ["bun", "scripts/windows-parity.ts", "--check"] });
 }
 if (docsTouched) steps.push({ label: "docs", cmd: ["bun", "scripts/check-i18n-docs.ts", "--strict"] });
-const swift = swiftTestsFor(changed);
+const macOnly = changed.some(macDesktopUI) && !changed.some(file => file.startsWith("collector/") || file.startsWith("schema/fixtures/"));
+const swift = macOnly && process.platform !== "darwin" ? null : swiftTestsFor(changed);
 if (swift === "all") steps.push({ label: "swift (all)", cmd: ["./swift.sh", "test"], cwd: swiftDir });
 else if (swift === "build") steps.push({ label: "swift build", cmd: ["./swift.sh", "build"], cwd: swiftDir });
 else if (swift) {
@@ -358,11 +380,12 @@ else if (swift) {
     cmd: ["./swift.sh", "test", "--filter", `\\.(${swift.filter.join("|")})\\b`] });
 }
 const watch = changed.some(affectsWatch);
-const ios = watch || affectsPhone(changed);
+const ios = watch || affectsPhone(changed) || changed.some(mobileRuntime);
 if (process.platform === "darwin" && (watch || changed.some(file => /^ios\/(?:test_verify_release|verify-release)\.py$/.test(file)))) {
   steps.push({ label: "iOS and watchOS archive checks", cmd: ["python3", "-B", "ios/test_verify_release.py"] });
 }
 if (ios && process.platform === "darwin") {
+  steps.push({ label: "iOS NSH runtime", cmd: ["bun", "scripts/mobile-ui.ts", "ios", "ios/.build/nsh", "iphonesimulator"] });
   steps.push({ label: "iOS (compile tests only)", cmd: ["xcodebuild", "-project", "ios/Tacit.xcodeproj", "-scheme", "Tacit",
     "-derivedDataPath", "ios/.build/Xcode", "-destination", "generic/platform=iOS Simulator", "CODE_SIGNING_ALLOWED=NO", "build-for-testing"] });
 }
@@ -370,7 +393,7 @@ if (watch && process.platform === "darwin") {
   steps.push({ label: "watchOS (compile tests only)", cmd: ["xcodebuild", "-project", "ios/Tacit.xcodeproj", "-scheme", "Tacit Watch",
     "-derivedDataPath", "ios/.build/WatchXcode", "-destination", "generic/platform=watchOS Simulator", "CODE_SIGNING_ALLOWED=NO", "build-for-testing"] });
 }
-const android = androidTestsFor(changed);
+const android = changed.some(mobileRuntime) ? "all" : androidTestsFor(changed);
 const deviceTests = changed.filter(file => file.startsWith(deviceSource) && !file.endsWith(".md"));
 if (android || deviceTests.length) {
   const tasks = ["./gradlew", "--offline"];
@@ -390,6 +413,7 @@ if (android || deviceTests.length) {
 }
 
 console.log(`base ${base.slice(0, 10)}, ${changed.length} changed file(s)`);
+if (macOnly && process.platform !== "darwin") console.log("- Mac NSH (on macOS): cd collector && ./swift.sh test --filter 'MacReaderTests|TacitCommandTests|MediaRenderingTests'");
 if (windowsNotice) console.log("- Windows Rust (run on Windows from the repository root): bun run --cwd windows build && cargo test --manifest-path windows/src-tauri/Cargo.toml --locked --lib");
 if (ios) console.log("- iOS simulator tests (separate, on macOS): see ios/README.md for preparation and test commands.");
 if (watch) console.log("- watchOS simulator tests (separate, on macOS): use the Tacit Watch scheme. Check file transfers on a real pair.");

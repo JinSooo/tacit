@@ -4,7 +4,7 @@ import type { SearchHit } from "./search/snippet";
 import type { AskInput, AskReply } from "./search/askTypes";
 import type { MarkFilter, MarkPage, QuoteMark, QuoteSelection } from "./search/quoteMarks";
 import type { ExtensionRequest, ExtensionResponse } from "./extensionTypes";
-import { invoke, listen, registerAsk } from "./bridge";
+import { invoke, listen, onMac, registerAsk } from "./bridge";
 import type { AgentState, AuditRead, CheckedTarget, ConversationDetail, MicrophoneChoices, ParsedInvitation, RemoteBackendSnapshot, SecurityEvent, Speaker, DayView, DistillRequest, Fact, HistoryGroups, HistoryRecord, RecordPage, RecordSummary, Pending, Project, Source, StatusSnapshot, SwitchPreview, TaskDetail, TaskEvidence, TaskStatus, TaskSummary, TimelinePage } from "./backendTypes";
 import type { AgentInstaller, AgentSettings, DeviceInvitation, DeviceRole, DeviceSettings, GeneralSettings, KeyProvider, LanguagePreference, LocalSettings, ModelConfig, ModelSettings, ModelTest, ModelTask, ModelTiers, RecordingPauseAction, RelaySettings, RelayTestResult, ServiceStatus, Tier, TimelineSettings } from "./settingsTypes";
 import type { DiagnosticButton, ReportContext } from "./report/share";
@@ -46,7 +46,7 @@ export interface RecoveryDay {
   meetings?: PendingMeeting[];
   expiring?: ExpiringRecording[];
 }
-export interface LocalSpace { bytes: number; freedBytes: number; incomplete: boolean; selection?: AudioSelection }
+export interface LocalSpace { needsCheck?: boolean; bytes: number; freedBytes: number; incomplete: boolean; selection?: AudioSelection }
 export type HistoryBackupKeyFormat = "database" | "sealed";
 export type HistoryBackupVerification = { status: "ok"; count: number; first: string | null; last: string | null }
   | { status: "live_database" | "incomplete" | "not_history" | "missing_secrets" | "invalid_key" | "wrong_key" | "root_or_secrets" | "unreadable" | "unavailable" };
@@ -106,7 +106,7 @@ async function command<T>(name: string, args?: Record<string, unknown>): Promise
   const extension = name === "extension_manage" ? args?.request as ExtensionRequest | undefined : undefined;
   const removesHistory = (name === "settings_restore_local_backup" && !(args?.request as { output?: string })?.output)
     || (extension?.action === "uninstall" && extension.deleteRecords)
-    || (name === "hub_request" && (args?.method === "DELETE" && (path.startsWith("/v1/records/") || /^\/v1\/days\/[^/]+\/segments\//.test(path))
+    || (name === "hub_request" && (args?.method === "DELETE" && (path.startsWith("/v1/records/") || /^\/v1\/media\/[^/]+$/.test(path) || /^\/v1\/days\/[^/]+\/segments\//.test(path))
       || args?.method === "POST" && path === "/v1/privacy/forget"));
   if (!removesHistory) return invoke<T>(name, args);
   const invalidate = () => invoke("panel_invalidate_reads").catch(() => {});
@@ -182,8 +182,8 @@ export const api = {
   importRecentSession: (source: string) => command<SessionImportReceipt>("import_recent_session", { source }),
   setSessionTool: (source: string, enabled: boolean) => command<SessionState>("set_session_tool_enabled", { source, enabled }),
   screenExclusions: () => command<ScreenExclusions>("screen_exclusions"),
-  setScreenExclusion: (kind: ExclusionKind, value: string, excluded: boolean) =>
-    command<ScreenExclusions>("set_screen_exclusion", { kind, value, excluded }),
+  setScreenExclusion: (kind: ExclusionKind, value: string, excluded: boolean, since?: number) =>
+    command<ScreenExclusions>("set_screen_exclusion", { kind, value, excluded, ...(since != null && { since }) }),
   pickExclusionApp: () => command<string | null>("pick_exclusion_app"),
   sourceHealth: async (device: string) => (await hubRequest<{ source_health?: SourceHealth }>("/v1/status", { query: { source_device: device } })).source_health,
   recentScreenApps: async (device: string) => {
@@ -250,9 +250,9 @@ export const api = {
   conversationAudio: (id: string, revision: string, range: { from: number; to: number }, playback: number) =>
     command<boolean>("conversation_audio_range", { id, revision, range, playback }),
   /** What of these recordings can be transcribed again here, and how. The scope keeps a run from landing in another library. */
-  refinementOptions: (roots: string[]) => command<{
+  refinementOptions: (roots: string[], records?: { id: string; revision: string }[]) => command<{
     scope: string; availableRoots: string[]; qualities: { quality: Quality; installed: boolean; bytes: number }[];
-  }>("audio_refinement_options", { roots }),
+  }>("audio_refinement_options", records ? { roots, records } : { roots }),
   startRefinement: (run: { scope: string; roots: string[]; quality: Quality; allowDownload: boolean }) =>
     command<string>("audio_refinement_start", run),
   refinementState: (operationId: string) => command<{ phase: string; error?: string | null } | null>("audio_refinement_state", { operationId }),
@@ -263,7 +263,7 @@ export const api = {
   unlinkForwardedChat: (id: string, target: string) => hubRequest(entry("/v1/records", id) + "/wechat-chat-link", { method: "POST", body: { target } }),
   purgeAudio: () => hubRequest("/v1/audio/purge", { method: "POST" }),
   runSource: (source: Source) => command<StatusSnapshot>("settings_run_source", { source }),
-  pickExtensionPath: (directory: boolean) => command<string | null>("extension_pick_path", { directory }),
+  pickExtensionPath: (directory: boolean, key?: string) => command<string | null>("extension_pick_path", onMac() ? { directory, key } : { directory }),
   manageExtension: (request: ExtensionRequest) => command<ExtensionResponse>("extension_manage", { request }),
   runExtension: (id: string) => command<StatusSnapshot>("extension_run", { id }),
   syncAll: () => command<{ snapshot: StatusSnapshot; receipt: ImportReceipt }>("settings_sync_all"),
@@ -281,13 +281,16 @@ export const api = {
   localUsage: () => command<LocalUsage>("settings_local_usage"),
   idleModels: () => command<IdleModel[]>("settings_idle_models"),
   removeIdleModel: (selection: IdleModel) => command<void>("settings_remove_idle_model", { selection }),
-  localSpace: (kind: LocalSpaceKind, reclaim = false, selection?: AudioSelection) =>
-    command<LocalSpace>("settings_local_space", { kind, reclaim, selection }),
+  localSpace: (kind: LocalSpaceKind, reclaim = false, selection?: AudioSelection, checkHistory?: boolean) =>
+    command<LocalSpace>("settings_local_space", { kind, reclaim, selection, checkHistory }),
   exportKeys: () => command<string>("settings_export_keys"),
   copySecret: (text: string) => command<void>("copy_secret", { text }),
   /** The system's folder dialog with a line of explanation, its own name for the button and at most one choice. */
   pickFolder: (text: { confirm: string; note: string; option?: string }) =>
     command<{ path: string; option: boolean } | null>("settings_pick_folder", { text }),
+  pickBackupFolder: (kind: "folder", text: { confirm: string; note: string }) =>
+    onMac() ? command<{ path: string; option: boolean } | null>("mac_backup_folder", { kind })
+      : command<{ path: string; option: boolean } | null>("settings_pick_folder", { text }),
   exportRecords: (folder: string, includePrivate: boolean) => command<void>("settings_export_records", { folder, includePrivate }),
   importRecords: (folder: string) =>
     command<{ imported: number; skipped: number; rejected: number }>("settings_import_records", { folder }),
@@ -466,7 +469,17 @@ export const api = {
     } while (cursor);
     return records;
   },
-  historyGroups: (day: string) => hubRequest<HistoryGroups>("/v1/history/segments", { query: dayRange(day) }),
+  historyGroups: async (day: string) => {
+    const data = await hubRequest<HistoryGroups>("/v1/history/segments", { query: dayRange(day) });
+    // A partial response must stay inside the retryable day/search read.
+    // Never let a missing list throw from the shared rendering tree.
+    if (!Array.isArray(data?.segments) || !Array.isArray(data.conversations)
+      || data.segments.some(group => !Array.isArray(group?.record_ids))
+      || data.conversations.some(group => !Array.isArray(group?.record_ids))) {
+      throw new RequestError(0, "bad_response");
+    }
+    return data;
+  },
   correctRecord: async (correction: RecordCorrection) => {
     const result = await hubRequest<{ accepted: number; duplicates: number; rejected: unknown[] }>("/v1/records", {
       method: "POST",

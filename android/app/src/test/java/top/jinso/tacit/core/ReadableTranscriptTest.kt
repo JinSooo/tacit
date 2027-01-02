@@ -13,6 +13,25 @@ class ReadableTranscriptTest {
     @Test fun removesStandaloneFillersAndJoinsConsecutiveTurns() {
         assertEquals("我：今天开始，明天继续。\n\n对方 1：知道了。",readableTranscript("我：嗯。\n我：今天开始\n我：明天继续。\n对方 1：知道了。"))
     }
+    @Test fun aLongMonologueKeepsSourceOffsetsAcrossNoiseAndCorrections() {
+        val parts = List(1_801) { "我：第${it}段。" }
+        val raw = (parts + listOf("对方 1：地图", "对方 1：找到了", "旁白")).joinToString("\n")
+        val turns = readableTranscriptTurns(raw, mapOf(11 to null, 12 to "北门。"))
+        assertEquals(3, turns.size)
+        assertEquals(parts.indices.filter { it != 11 }, turns[0].sourceLines)
+        assertEquals(parts.indices.filter { it != 11 }.joinToString("") { if (it == 12) "北门。" else "第${it}段。" },
+            turns[0].line.text)
+        assertEquals(TranscriptTurn(TranscriptLine("对方 1", "地图，找到了"), listOf(1801, 1802)), turns[1])
+        assertEquals(TranscriptTurn(TranscriptLine("", "旁白"), listOf(1803)), turns[2])
+    }
+
+    @Test fun separatorsUseTheNearestUnicodeLetterOrNumberOnBothSides() {
+        assertEquals("，", transcriptSeparator("北门🧭", "「𠀀」"))
+        assertEquals("", transcriptSeparator("𠀀。", "西岸"))
+        assertEquals(" ", transcriptSeparator("第2", "处"))
+        assertEquals(" ", transcriptSeparator("🧭", "北"))
+    }
+
     @Test fun englishTurnsHaveSpacesAndKeepSentenceEndings() {
         val raw = "[10:00:00] 我：We can ship.\n[10:00:02] 我：Run the checks\n[10:00:04] 我：before lunch."
         assertEquals("我：We can ship. Run the checks before lunch.", readableTranscript(raw))

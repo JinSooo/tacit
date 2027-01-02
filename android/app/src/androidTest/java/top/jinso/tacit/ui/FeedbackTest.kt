@@ -266,12 +266,17 @@ class FeedbackTest {
 
     @Test fun longDatesDoNotPushNavigationDownAtAccessibilitySizes() = checkDateBarPositions(3.1f)
 
-    private fun checkDateBarPositions(fontScale: Float) {
+    @Test fun fiveControlsKeepTheirHitAreasWhenTheYearNeedsItsOwnLine() =
+        checkDateBarPositions(2.5f, allTools = true)
+
+    private fun checkDateBarPositions(fontScale: Float, allTools: Boolean = false) {
         val today = LocalDate.of(2026, 1, 2)
         var date by mutableStateOf(today)
         render(fontScale) {
             val devices = if (date == today) listOf("android") else listOf("android", "mac")
-            TimelineDateBar(date, today, devices, null, {}, {}, {}, {}, date.minusDays(1), today.takeIf { date < it }) { date = it }
+            val action: (() -> Unit)? = if (allTools) ({}) else null
+            TimelineDateBar(date, today, devices, null, {}, {}, {}, {}, date.minusDays(1), today.takeIf { date < it },
+                onImport = action, onAsk = action) { date = it }
             Text("Next row")
         }
         val row = compose.onNodeWithText("Next row")
@@ -282,6 +287,13 @@ class FeedbackTest {
         val arrow = previous.getUnclippedBoundsInRoot()
         compose.runOnIdle { date = LocalDate.of(2025, 9, 28) }
         compose.onNodeWithContentDescription(strings.text(R.string.device_filter)).assertIsDisplayed()
+        if (allTools) {
+            listOf(R.string.media_import, R.string.ask_records, R.string.device_filter, R.string.search, R.string.settings)
+                .forEach { label ->
+                    compose.onNodeWithContentDescription(strings.text(label)).assertIsDisplayed()
+                        .assertTouchWidthIsEqualTo(48.dp).assertTouchHeightIsEqualTo(48.dp)
+                }
+        }
         assertEquals(position, row.getUnclippedBoundsInRoot().top)
         assertEquals(button, search.getUnclippedBoundsInRoot())
         assertEquals(arrow, previous.getUnclippedBoundsInRoot())

@@ -73,7 +73,7 @@ report() {
   ' "$scenes" "$work" "$out"
 }
 
-if ! (cd "$root/collector" && swift build --build-tests) > "$work/build.log" 2>&1; then
+if ! (cd "$root/collector" && ./swift.sh build --build-tests) > "$work/build.log" 2>&1; then
   cat "$work/build.log" >&2
   printf 'The Swift test target failed to build.\n' > "$work/build.failure"
   report
@@ -104,7 +104,7 @@ for batch in $batches; do
     printf 'The isolated Hub failed to start on port 48231.\n' > "$work/$batch.failure"
   elif ! (cd "$root/collector" && env CFFIXED_USER_HOME="$work/home" RA_PORT=48231 \
       TACIT_DOCS_SHOTS=1 TACIT_DOCS_SHOTS_WORK="$work" TACIT_DOCS_SHOTS_LANGUAGE="$language" \
-      swift test --skip-build --filter DocsScreenshot); then
+      ./swift.sh test --skip-build --filter DocsScreenshot); then
     printf 'The opt-in Swift screenshot suite failed.\n' > "$work/$batch.failure"
   elif [ ! -s "$work/$batch.complete" ]; then
     printf 'The window capture test did not finish the batch.\n' > "$work/$batch.failure"

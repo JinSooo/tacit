@@ -2,6 +2,7 @@ package top.jinso.tacit.ui
 
 import android.content.ContextWrapper
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.rememberCoroutineScope
@@ -40,6 +41,59 @@ class ConversationContentTest {
     @Test fun theFirstRawFrameAlreadyShowsBothCitedLinesInPlace() = checkPointJump(pendingSearch = false)
 
     @Test fun aPointTappedWhileLoadingWinsOverTheSearchThatOpenedThePage() = checkPointJump(pendingSearch = true)
+
+    @Test fun closingFindReturnsToTheMatchedParagraph() = checkClosingFind(browse = false)
+
+    @Test fun closingFindAfterScrollingKeepsTheBrowsedOriginals() = checkClosingFind(browse = true)
+
+    @OptIn(ExperimentalTestApi::class)
+    private fun checkClosingFind(browse: Boolean) = isolated { vault ->
+        val body = (0..29).joinToString("\n") {
+            val speaker = if (it % 2 == 0) "我" else "对方 1"
+            "[10:00:${it.toString().padStart(2, '0')}] $speaker：样张 $it。"
+        }
+        val record = HistoryRecord("proof", Sources.AUDIO, "试印", body, 0, 30_000, null, "normal", null, 0)
+        val transcript = ConversationTranscript(record, record)
+        val content = ConversationContent(listOf(transcript), emptySet(), null, mapOf(record.id to transcript),
+            emptyList(), emptySet(), emptySet(), emptyMap(), emptyMap(), emptyMap(), 0)
+        val reading = RenderedConversation(content.transcripts, emptyMap(), readableConversation(content.transcripts, emptyMap()), 0)
+        val audio = AudioController(lazy { error("No audio access") })
+        val edits = TranscriptEdits()
+        val hints = EditHints({ -1 }, { _, _ -> })
+        val player = TranscriptPlayer(null, 0, {}, {})
+        val find = ConversationFind().apply { change("样张 18。") }
+        runComposeUiTest {
+            lateinit var close: String
+            setContent {
+                ProvideUiLocalization {
+                    TacitTheme(Appearance(DisplayMode.DARK, ThemeAccent.ULTRAMARINE)) {
+                        close = uiStrings().text(R.string.find_close)
+                        Column(Modifier.size(340.dp, 440.dp)) {
+                            ConversationReading(content, reading, player, null, vault, audio, {}, {}, edits,
+                                true, hints, rememberCoroutineScope(), false, null, {}, {}, find)
+                        }
+                    }
+                }
+            }
+            val raw = hasText("[", substring = true)
+            val match = hasText("样张 18。", substring = true) and !hasSetTextAction()
+            // Find presents the speaker and time above the sentence. Brackets
+            // only occur in the unformatted originals after the bar closes.
+            waitUntil(timeoutMillis = 5_000) { onAllNodes(match).fetchSemanticsNodes().isNotEmpty() }
+            onNode(match).assertIsDisplayed()
+            if (browse) {
+                onNode(hasScrollToIndexAction()).performTouchInput { swipeUp(durationMillis = 600) }
+                waitForIdle()
+            }
+            onNodeWithContentDescription(close).performClick()
+            if (browse) {
+                onAllNodes(raw).onFirst().assertExists()
+            } else {
+                onAllNodes(raw).assertCountEquals(0)
+                onNode(match).assertIsDisplayed()
+            }
+        }
+    }
 
     @OptIn(ExperimentalTestApi::class)
     private fun checkPointJump(pendingSearch: Boolean) = isolated { vault ->

@@ -11,7 +11,11 @@ enum TimelineActivity {
       if from < to { ranges.append(DateInterval(start: from, end: to)) }
     }
     for talk in talks {
-      for line in talk.transcript { add(line.start, line.end) }
+      // Only the timestamps are needed on the ruler. Don't allocate a second
+      // array of every published sentence just to collect its bounds.
+      for line in talk.lines where line.hasPublishedText(admitted: talk.admitted) {
+        add(line.start, line.end)
+      }
     }
     for segment in segments {
       guard let seconds = segment.activeSeconds, seconds > 0 else { continue }
@@ -45,8 +49,33 @@ enum TimelineActivity {
   }
 }
 
-extension EnvironmentValues {
-  @Entry var timelineReader: ScrollViewProxy?
+/// Leave the selected time below the fading header and keep the following
+/// entries in view. A tall accessibility row may not fit on one screen.
+@MainActor @Observable final class TimelineLanding {
+  var position = ScrollPosition(idType: TimelineEntry.ID.self)
+  var target: TimelineEntry.ID?
+
+  // ScrollPosition.isPositionedByUser can still be false on the first
+  // drag frame. Invalidate even an already queued layout callback.
+  func phaseChanged(_ phase: ScrollPhase) {
+    if target != nil, phase == .tracking || phase == .interacting { target = nil }
+  }
+
+  func align(_ id: TimelineEntry.ID, at anchor: UnitPoint = TimelineLanding.anchor) {
+    guard target == id else { return }
+    position.scrollTo(id: id, anchor: anchor)
+  }
+
+  nonisolated static let anchor = UnitPoint(x: 0.5, y: MobileLayout.anchorPercent / 100)
+
+  nonisolated static func correction(height: CGFloat, viewport: CGRect?) -> UnitPoint? {
+    guard let viewport, viewport.height > 0, height > 0 else { return nil }
+    // The viewport is expressed in coordinates local to the selected row.
+    if height + 16 > viewport.height {
+      return abs(viewport.minY) > 1 ? .top : nil
+    }
+    return viewport.minY > -8 || viewport.maxY < height + 8 ? anchor : nil
+  }
 }
 
 /// Markers locate entries, including instant messages. Only the measured
@@ -56,16 +85,32 @@ struct TimelineScale {
     let id: TimelineEntry.ID
     let time: Date
   }
+  // The reader already holds these entries in descending time order. Resolve
+  // only the points needed by the ruler, keeping its indices zero-based.
+  struct Points: RandomAccessCollection {
+    let entries: ArraySlice<TimelineEntry>
+    var startIndex: Int { 0 }
+    var endIndex: Int { entries.count }
+    subscript(index: Int) -> Point {
+      let item = entries[entries.startIndex + index]
+      return Point(id: item.id, time: item.time)
+    }
+  }
   let start: Date
   let end: Date
-  let points: [Point]
+  let points: Points
 
   init?(date: Date, intervals: [DateInterval], entries: [TimelineEntry], calendar: Calendar = .current) {
     guard let day = calendar.dateInterval(of: .day, for: date) else { return nil }
-    points = entries.compactMap { item in
-      guard item.time >= day.start, item.time < day.end else { return nil }
-      return Point(id: item.id, time: item.time)
+    func firstBefore(_ time: Date) -> Int {
+      var low = 0, high = entries.count
+      while low < high {
+        let middle = low + (high - low) / 2
+        if entries[middle].time >= time { low = middle + 1 } else { high = middle }
+      }
+      return low
     }
+    points = Points(entries: entries[firstBefore(day.end)..<firstBefore(day.start)])
     guard let first = points.last, let last = points.first, first.time < last.time else { return nil }
     start = min(first.time, intervals.first?.start ?? first.time)
     end = max(last.time, intervals.last?.end ?? last.time)
@@ -76,7 +121,33 @@ struct TimelineScale {
     min(1, max(0, time.timeIntervalSince(start) / end.timeIntervalSince(start)))
   }
 
+  // Bound the drawn pins by the available space, keeping every original
+  // point for taps and VoiceOver. Point order is newest first.
+  func forEachPin(width: CGFloat, draw: (CGFloat) -> Void) {
+    guard width.isFinite, width > 0 else { return }
+    let inset = min(1.25, width / 2)
+    func x(_ index: Int) -> CGFloat {
+      min(width - inset, max(inset, width * position(points[index].time)))
+    }
+    var index = points.count - 1
+    while index >= 0 {
+      let at = x(index)
+      draw(at)
+      let next = at + MobileLayout.pinGap
+      if next > width - inset { break }
+      index -= 1
+      if index < 0 || x(index) >= next { continue }
+      var low = 0, high = index
+      while low < high {
+        let middle = low + (high - low) / 2
+        if x(middle) >= next { low = middle + 1 } else { high = middle }
+      }
+      index = low - 1
+    }
+  }
+
   func nearest(to fraction: CGFloat) -> Point? {
+    guard fraction.isFinite else { return nil }
     let time = start.addingTimeInterval(end.timeIntervalSince(start) * min(1, max(0, fraction)))
     // Entries are newest first. Prefer the first visible entry for a tie,
     // including repeated message times. A swipe may ask on every frame.
@@ -109,6 +180,7 @@ struct TimelineScale {
     let index = Int(ceil(start.timeIntervalSince(hour) / strideSeconds))
     let first = hour.addingTimeInterval(Double(index * step))
     let major: Int = switch step {
+    case _ where span >= 8 * 3600: 3600
     case 1, 2, 60, 120: step * 5
     case 5, 10, 300, 600: step * 3
     case 15, 30: 60
@@ -130,37 +202,26 @@ struct TimelineScale {
 }
 
 struct TimelineImprint: View {
-  @Environment(\.timelineReader) private var reader
-  @Environment(\.accessibilityReduceMotion) private var reduceMotion
-  @State private var selection: TimelineEntry.ID?
   let date: Date
   let talks: [Conversation]
   let segments: [ComputerSegment]
   let entries: [TimelineEntry]
-  @Binding var target: TimelineEntry.ID?
+  let selection: TimelineEntry.ID?
+  let jump: (TimelineEntry.ID) -> Void
 
   var body: some View {
     let ranges = TimelineActivity.intervals(on: date, talks: talks, segments: segments)
     if let scale = TimelineScale(date: date, intervals: ranges, entries: entries) {
-      TimelineRuler(scale: scale, ranges: ranges, select: select)
+      TimelineRuler(scale: scale, ranges: ranges, select: { jump($0.id) })
       .accessibilityElement(children: .ignore)
       .accessibilityLabel(words("按时间定位", "Jump to a time"))
-      .accessibilityValue(scale.points.first { $0.id == selection }?.time.clock ??
+      .accessibilityValue(selection.flatMap { selected in scale.points.first { $0.id == selected }?.time.clock } ??
         words("\(scale.start.clock) 到 \(scale.end.clock)", "\(scale.start.clock) to \(scale.end.clock)"))
       .accessibilityHint(words("上下轻扫，逐条定位", "Swipe up or down to move between entries"))
       .accessibilityAdjustableAction { change in
-        if let point = scale.adjusted(from: selection, later: change == .increment) { select(point) }
+        if let point = scale.adjusted(from: selection, later: change == .increment) { jump(point.id) }
       }
       .sensoryFeedback(.selection, trigger: selection)
-    }
-  }
-
-  private func select(_ point: TimelineScale.Point) {
-    selection = point.id
-    target = point.id
-    // Leave the timestamp below the fixed header’s fading edge.
-    withAnimation(reduceMotion ? nil : PaperMotion.turn) {
-      reader?.scrollTo(point.id, anchor: UnitPoint(x: 0.5, y: 0.04))
     }
   }
 }
@@ -203,8 +264,8 @@ private struct TimelineRuler: View {
   let select: (TimelineScale.Point) -> Void
   @State private var preview: TimelineScale.Point?
 
-  @ScaledMetric(relativeTo: .caption) private var shortInset = 44.0
-  @ScaledMetric(relativeTo: .caption) private var longInset = 67.0
+  @ScaledMetric(relativeTo: .caption) private var shortInset = MobileLayout.rulerInset
+  @ScaledMetric(relativeTo: .caption) private var longInset = MobileLayout.longRulerInset
 
   var body: some View {
     let start = scale.start.clock, end = scale.end.clock
@@ -248,7 +309,7 @@ private struct TimelineRuler: View {
           .offset(y: -18).allowsHitTesting(false)
       }
     }
-    .frame(height: 48)
+    .frame(height: MobileLayout.rulerHeight)
     .sensoryFeedback(.selection, trigger: preview?.id) { _, id in id != nil }
     .onDisappear { preview = nil }
   }
@@ -275,8 +336,7 @@ private struct TimelineRuler: View {
     }
     context.fill(ink, with: .color(Paper.accent))
     var pins = Path()
-    for point in scale.points {
-      let x = size.width * scale.position(point.time)
+    scale.forEachPin(width: size.width) { x in
       pins.move(to: CGPoint(x: x, y: mid - 3))
       pins.addLine(to: CGPoint(x: x, y: mid - 7))
     }

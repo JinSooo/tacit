@@ -1,8 +1,8 @@
 import { computed, Text } from "nsh";
 import { palette } from "../appearance";
-import { searchSnippet } from "./highlight";
-export function MatchText(p: { text: string; query?: string }) {
-  const parts = computed(() => (p.query ? searchSnippet(p.text, p.query, { full: true }) : undefined));
+import { searchSnippet } from "../../../packages/tacit-ui/search/highlight";
+export function MatchText(p: { text: string; query?: string; snippet?: boolean }) {
+  const parts = computed(() => (p.query ? searchSnippet(p.text, p.query, { full: !p.snippet }) : undefined));
   return (
     <>
       {parts()?.map((part) => (

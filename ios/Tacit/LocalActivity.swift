@@ -55,7 +55,7 @@ extension Library {
     guard current.lines.map(\.id) == observed.lines.map(\.id),
           current.intelligenceVersion == observed.intelligenceVersion,
           current.activityDescription == observed.activityDescription, current.pinned == observed.pinned,
-          !current.transcript.isEmpty else { throw LocalError.changed }
+          current.lines.contains(where: { $0.hasPublishedText(admitted: current.admitted) }) else { throw LocalError.changed }
     let raw = (description ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
     guard raw.isEmpty || TranscriptEdit.validText(raw) != nil else { throw TranscriptEditError.invalidText }
     current.activityDescription = raw.isEmpty ? nil : StorageLine.redact(raw)
@@ -75,7 +75,7 @@ struct ActivityControls: ViewModifier {
   func body(content: Content) -> some View {
     content
       .contextMenu {
-        if !talk.transcript.isEmpty {
+        if talk.lines.contains(where: { $0.hasPublishedText(admitted: talk.admitted) }) {
           Button {
             draft = talk.activityDescription ?? phone.intelligenceSummary(talk)?.summary ?? talk.excerpt ?? ""
             editing = true
@@ -90,6 +90,9 @@ struct ActivityControls: ViewModifier {
         } label: {
           Label(words("删除这场对话…", "Delete conversation…"), systemImage: "trash")
         }
+      } preview: {
+        ReaderMenuPreview(text: talk.activityDescription ?? phone.intelligenceSummary(talk)?.title ??
+          talk.excerpt ?? talk.preview ?? talk.timeSpan)
       }
       .alert(words("改写本机描述", "Edit local description"), isPresented: $editing) {
         TextField(words("描述", "Description"), text: $draft)

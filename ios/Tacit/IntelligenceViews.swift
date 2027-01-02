@@ -385,24 +385,29 @@ struct TrailingTranscriptMenu: LayoutValueKey {
 /// Keep the running transcription task in one stable view while action labels
 /// wrap onto another line in wider languages or larger text sizes.
 private struct TranscriptActionsLayout: Layout {
-  func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-    rows(in: proposal.width, subviews: subviews).size
+  // The same actions receive several width proposals during navigation.
+  // A new set of subviews (including Dynamic Type changes) rebuilds the cache.
+  func makeCache(subviews: Subviews) -> [CGSize] {
+    subviews.map { $0.sizeThatFits(.unspecified) }
   }
 
-  func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-    let result = rows(in: bounds.width, subviews: subviews)
+  func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout [CGSize]) -> CGSize {
+    rows(in: proposal.width, subviews: subviews, ideals: cache).size
+  }
+
+  func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout [CGSize]) {
+    let result = rows(in: bounds.width, subviews: subviews, ideals: cache)
     for (view, frame) in zip(subviews, result.frames) {
       view.place(at: CGPoint(x: bounds.minX + frame.minX, y: bounds.minY + frame.minY),
                  anchor: .topLeading, proposal: ProposedViewSize(frame.size))
     }
   }
 
-  private func rows(in width: CGFloat?, subviews: Subviews) -> (size: CGSize, frames: [CGRect]) {
+  private func rows(in width: CGFloat?, subviews: Subviews, ideals: [CGSize]) -> (size: CGSize, frames: [CGRect]) {
     var frames = [CGRect]()
     let limit = width ?? .greatestFiniteMagnitude
     var x: CGFloat = 0, y: CGFloat = 0, bottom: CGFloat = 0, right: CGFloat = 0
-    for item in subviews {
-      let ideal = item.sizeThatFits(.unspecified)
+    for (item, ideal) in zip(subviews, ideals) {
       let size = ideal.width > limit ? item.sizeThatFits(ProposedViewSize(width: limit, height: nil)) : ideal
       if x > 0, x + size.width > limit { x = 0; y = bottom }
       if item[TrailingTranscriptMenu.self], let width, width.isFinite, size.width > 0 {

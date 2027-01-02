@@ -1490,6 +1490,11 @@ public actor ProjectionSync {
   }
 
   package func localSyncSearch(_ params: [String: DeviceJSON]) throws -> RecordPage? {
+    guard let data = try localSearchBody(params) else { return nil }
+    return try HubJSON.decoder().decode(RecordPage.self, from: data)
+  }
+
+  package func localSearchBody(_ params: [String: DeviceJSON]) throws -> Data? {
     guard pendingRecords != nil else { return nil }
     try validateCacheWrite()
     let offlineCursor = params["cursor"]?.stringValue?.hasPrefix("offline.") == true
@@ -1503,7 +1508,16 @@ public actor ProjectionSync {
       else { return nil }
     }
     let result = try DesktopHistory.query(offlineRecords(includeSync: true), op: "records.list", params: params)
-    return try HubJSON.decoder().decode(RecordPage.self, from: JSONEncoder().encode(result))
+    return try JSONEncoder().encode(result)
+  }
+
+  /// All projection, offline and withdrawal checks run before returning the
+  /// original page to a native reader. Avoid a lossy second model conversion.
+  package func recordPageBody(_ params: [String: DeviceJSON], useCache: Bool, includeSync: Bool) async throws -> Data {
+    try await cachedRead(op: "records.list", body: params, invalidateOnAnyRecordGone: true,
+                         useCache: useCache, includeSync: includeSync) { data in
+      (try DeviceEnvelope.decodeResponse(data).bodyData, [])
+    }
   }
 
   package func recordPage(_ params: [String: DeviceJSON], useCache: Bool, includeSync: Bool = false) async throws -> RecordPage {

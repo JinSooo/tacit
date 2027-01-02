@@ -103,7 +103,7 @@ function Layer(p: { location: Location }) {
     }
     const Panel = panels[location.panel],
       Detail = sub ? pages[sub.page].Page : undefined;
-    return <Page id={id}>{Detail ? <Detail id={sub?.id} /> : <Panel update={location.update} />}</Page>;
+    return <Page id={id} gap={10}>{Detail ? <Detail id={sub?.id} /> : <Panel update={location.update} />}</Page>;
   }
   return (
     <View style={{ display: above() ? "flex" : "none", flex: 1 }} accessibilityElementsHidden={!above()}>

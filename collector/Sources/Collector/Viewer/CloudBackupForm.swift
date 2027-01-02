@@ -160,79 +160,90 @@ struct CloudBackupForm: View {
   @State private var busy = false
   @State private var failure: String?
 
+  @State private var estimate: IncrementalBackup.Estimate?
+  @State private var estimating = false
+
   var body: some View {
-    VStack(alignment: .leading, spacing: 16) {
-      Text(verifyOnly ? L10n.text(zh: "选择云端备份", en: "Choose cloud backup")
-           : restoring ? L10n.text(zh: "从云端恢复", en: "Restore from cloud")
-           : L10n.text(zh: "备份到自己的云存储", en: "Back up to your storage"))
-        .font(.system(size: TextSize.title, weight: .semibold))
-      Form {
-        Picker(L10n.text(zh: "服务商", en: "Provider"), selection: Binding(get: { draft.preset }, set: { preset in
-          draft.select(preset)
-          failure = nil
-        })) {
-          ForEach(IncrementalBackup.CloudPreset.allCases, id: \.self) { preset in
-            Text(preset.title).tag(preset)
-          }
-        }
-        .pickerStyle(.menu)
-        switch draft.preset {
-        case .r2:
-          TextField(L10n.text(zh: "Cloudflare 账号 ID", en: "Cloudflare account ID"), text: $draft.account)
-        case .b2:
-          TextField(L10n.text(zh: "区域", en: "Region"), text: $draft.region, prompt: Text("us-west-004"))
-        case .s3:
-          TextField(L10n.text(zh: "服务地址", en: "Endpoint"), text: $draft.endpoint, prompt: Text("https://s3.us-east-1.amazonaws.com"))
-          TextField(L10n.text(zh: "区域", en: "Region"), text: $draft.region)
-        case .infinicloud:
-          TextField(L10n.text(zh: "完整 WebDAV 地址", en: "Full WebDAV URL"), text: $draft.endpoint)
-        case .jianguoyun, .webdav:
-          TextField(L10n.text(zh: "文件夹地址", en: "Folder URL"), text: $draft.endpoint, prompt: Text("https://example.com/dav/"))
-        }
-        if draft.preset.provider == .s3 {
-          TextField(L10n.text(zh: "存储桶", en: "Bucket"), text: $draft.bucket)
-          SecureField(draft.preset == .b2 ? "keyID" : "Access Key ID", text: $draft.username)
-            .id(draft.preset.rawValue + ".username")
-          SecureField(draft.preset == .b2 ? "applicationKey" : "Secret Access Key", text: $draft.password)
-            .id(draft.preset.rawValue + ".password")
-        } else {
-          TextField(L10n.text(zh: "用户名", en: "Username"), text: $draft.username)
-            .id(draft.preset.rawValue + ".username")
-          SecureField(L10n.text(zh: "应用密码", en: "App password"), text: $draft.password)
-            .id(draft.preset.rawValue + ".password")
-        }
+    contents.frame(width: 560, height: restoring ? 492 : 566)
+      .interactiveDismissDisabled(busy)
+  }
+
+  private var contents: NSHForm {
+    let title = verifyOnly ? L10n.text(zh: "选择云端备份", en: "Choose cloud backup")
+      : restoring ? L10n.text(zh: "从云端恢复", en: "Restore from cloud")
+      : L10n.text(zh: "备份到自己的云存储", en: "Back up to your storage")
+    var form = NSHForm(title, busy: busy || estimating)
+    let presets = IncrementalBackup.CloudPreset.allCases
+    let preset = draft.preset
+    form.select("provider", L10n.text(zh: "服务商", en: "Provider"), titles: presets.map(\.title),
+                selected: presets.firstIndex(of: preset)) { index in
+      draft.select(presets[index])
+      failure = nil
+    }
+    let id = preset.rawValue + "."
+    switch preset {
+    case .r2:
+      form.field(id + "account", L10n.text(zh: "Cloudflare 账号 ID", en: "Cloudflare account ID"), text: $draft.account)
+    case .b2:
+      form.field(id + "region", L10n.text(zh: "区域", en: "Region"), text: $draft.region, prompt: "us-west-004")
+    case .s3:
+      form.field(id + "endpoint", L10n.text(zh: "服务地址", en: "Endpoint"), text: $draft.endpoint, prompt: "https://s3.us-east-1.amazonaws.com")
+      form.field(id + "region", L10n.text(zh: "区域", en: "Region"), text: $draft.region)
+    case .infinicloud:
+      form.field(id + "endpoint", L10n.text(zh: "完整 WebDAV 地址", en: "Full WebDAV URL"), text: $draft.endpoint)
+    case .jianguoyun, .webdav:
+      form.field(id + "endpoint", L10n.text(zh: "文件夹地址", en: "Folder URL"), text: $draft.endpoint, prompt: "https://example.com/dav/")
+    }
+    if preset.provider == .s3 {
+      form.field(id + "bucket", L10n.text(zh: "存储桶", en: "Bucket"), text: $draft.bucket)
+      form.field(id + "username", preset == .b2 ? "keyID" : "Access Key ID", text: $draft.username, secure: true)
+      form.field(id + "password", preset == .b2 ? "applicationKey" : "Secret Access Key", text: $draft.password, secure: true)
+    } else {
+      form.field(id + "username", L10n.text(zh: "用户名", en: "Username"), text: $draft.username)
+      form.field(id + "password", L10n.text(zh: "应用密码", en: "App password"), text: $draft.password, secure: true)
+    }
+    if !restoring {
+      let storage = preset.storageBytes, upload = preset.monthlyUploadBytes
+      form.button("estimate", L10n.text(zh: "估算首次备份空间", en: "Estimate first backup size")) {
+        guard !busy, !estimating else { return }
+        estimating = true
+        estimate = nil
+        failure = nil
+        defer { estimating = false }
+        do { estimate = try await IncrementalBackup.estimate(config: config) }
+        catch { failure = error.localizedDescription }
       }
-      .disabled(busy)
-      if !restoring {
-        BackupEstimateRows(config: config, storageBytes: draft.preset.storageBytes, monthlyUploadBytes: draft.preset.monthlyUploadBytes)
-          .disabled(busy)
-      }
-      Text(verifyOnly ? L10n.text(zh: "先从云端读取恢复点列表，验证时才下载完整文字库，可能产生流量费。",
-                                 en: "This lists cloud backups. The full text library downloads only when you choose Verify. Data charges may apply.") :
-           restoring ? L10n.text(zh: "填写备份时用的存储地址和账号，再选择要恢复的日期。", en: "Enter the original storage address and account, then choose a backup by date.") :
-        L10n.text(zh: "文字（含私密记录）、录音和截图会加密上传，云存储可能收费。",
-                  en: "Tacit encrypts and uploads text (including private records), recordings and screenshots. Storage charges may apply."))
-        .font(.system(size: TextSize.caption)).foregroundStyle(Palette.muted).fixedSize(horizontal: false, vertical: true)
-      if let failure { SettingsMessage(text: failure) }
-      HStack {
-        if busy { ProgressView(restoring ? L10n.text(zh: "正在读取恢复点…", en: "Reading restore points…") : L10n.Settings.backingUp).controlSize(.small) }
-        Spacer()
-        Button(L10n.cancel) { dismiss() }.buttonStyle(.neutral).keyboardShortcut(.cancelAction).disabled(busy)
-        Button(restoring ? L10n.text(zh: "读取恢复点", en: "List restore points") :
-               L10n.text(zh: "开启并备份", en: "Enable and back up")) {
-          guard !busy, let target = draft.target else { return }
-          busy = true
-          failure = nil
-          Task {
-            defer { busy = false }
-            do {
-              try await submit(.cloud(target))
-              dismiss()
-            } catch { failure = error.localizedDescription }
-          }
-        }.buttonStyle(.accent).keyboardShortcut(.defaultAction).disabled(busy || draft.target == nil)
+      form.note("quota", IncrementalBackup.quotaReference(storage: storage, monthlyUpload: upload))
+      if let estimate {
+        let size = IncrementalBackup.byteCount(estimate.estimatedBytes)
+        form.note("size", L10n.text(zh: "首次备份空间 \(size)", en: "First backup size \(size)"))
+        if storage != nil || upload != nil { form.note("scope", IncrementalBackup.estimateScopeNote) }
+        if let limit = estimate.warning(storage: storage, upload: upload) {
+          form.note("limit", backupSpaceWarning(limit), warning: true)
+        }
       }
     }
-    .padding(24).frame(width: 450).interactiveDismissDisabled(busy)
+    form.note("notice", verifyOnly
+      ? L10n.text(zh: "先从云端读取恢复点列表，验证时才下载完整文字库，可能产生流量费。",
+                  en: "This lists cloud backups. The full text library downloads only when you choose Verify. Data charges may apply.")
+      : restoring
+        ? L10n.text(zh: "填写备份时用的存储地址和账号，再选择要恢复的日期。", en: "Enter the original storage address and account, then choose a backup by date.")
+        : L10n.text(zh: "文字（含私密记录）、录音和截图会加密上传，云存储可能收费。",
+                    en: "Tacit encrypts and uploads text (including private records), recordings and screenshots. Storage charges may apply."))
+    form.note("error", failure, warning: true)
+    if busy { form.note("progress", restoring ? L10n.text(zh: "正在读取恢复点…", en: "Reading restore points…") : L10n.Settings.backingUp) }
+    form.button("close", L10n.cancel, footer: true) { dismiss() }
+    let label = restoring ? L10n.text(zh: "读取恢复点", en: "List restore points") : L10n.text(zh: "开启并备份", en: "Enable and back up")
+    form.button("submit", label, primary: true, enabled: draft.target != nil, footer: true) {
+      guard !busy, !estimating, let target = draft.target else { return }
+      busy = true
+      failure = nil
+      defer { busy = false }
+      do {
+        try await submit(.cloud(target))
+        dismiss()
+      } catch { failure = error.localizedDescription }
+    }
+    return form
   }
 }

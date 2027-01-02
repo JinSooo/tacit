@@ -1,5 +1,7 @@
 import { cleanup, effect, signal } from "nsh";
 import { holdCutOwner } from "../segment-delete/withdrawal";
+import { invoke } from "../bridge";
+import type { AudioVersions } from "./playable";
 import { api } from "../api";
 import { playAudio } from "../playAudio";
 import { visible } from "../useResource";
@@ -14,6 +16,7 @@ export function useConversationPlayback(
   failed: (key: number) => void,
   roots: string[],
   origins: string[],
+  local?: AudioVersions,
 ) {
   const playing = signal<{ key: number; time?: number }>();
   let stream: ReturnType<typeof playAudio> | undefined;
@@ -38,6 +41,15 @@ export function useConversationPlayback(
     const run = ++sequence;
     playing.set({ key });
     try {
+      if (local && parts[0]) {
+        const from = parts[0].from;
+        stream = playAudio(
+          playback => invoke<boolean>("mac_audio_play", { records: local, turn: key, playback }),
+          ({ ms }) => { if (sequence === run) playing.set({ key, time: from + ms }); },
+        );
+        await stream.finished;
+        return;
+      }
       for (const { id, revision, from, to } of parts) {
         stream = playAudio(
           (token) => api.conversationAudio(id, revision, { from, to }, token),

@@ -1437,7 +1437,15 @@ class Vault internal constructor(
     }
 
     /** Phone-recorded audio and its latest visible correction. Reading it never depends on a pairing or audio retention. */
-    @Synchronized internal fun localConversationRecords(): List<Pair<HistoryRecord, HistoryRecord?>> {
+    @Synchronized internal fun localConversationRecords(): List<Pair<HistoryRecord, HistoryRecord?>> =
+        localConversationVersions(includeText = true)
+
+    // The day index needs the original clock and both privacy flags. Keep
+    // the transcripts out of the sort and cursor until the visible rows are known.
+    @Synchronized internal fun localConversationHeaders(): List<Pair<HistoryRecord, HistoryRecord?>> =
+        localConversationVersions(includeText = false)
+
+    private fun localConversationVersions(includeText: Boolean): List<Pair<HistoryRecord, HistoryRecord?>> {
         val originals = mutableListOf<HistoryRecord>()
         val latest = mutableMapOf<String, HistoryRecord>()
         db.rawQuery(
@@ -1447,7 +1455,7 @@ class Vault internal constructor(
                    AND NOT EXISTS (SELECT 1 FROM sync_records s WHERE s.id=records.id AND s.state='remote')
                  UNION ALL SELECT v.root,r.id FROM versions v JOIN records r ON r.corrects=v.id
                )
-               SELECT r.id,r.source,r.title,r.body,r.start,r.end,r.app,r.sensitivity,r.corrects,r.redactions,v.root,r.chat,r.extra
+               SELECT r.id,r.source,r.title,${if (includeText) "r.body" else "''"},r.start,r.end,r.app,r.sensitivity,r.corrects,r.redactions,v.root,r.chat,r.extra
                FROM versions v JOIN records r ON r.id=v.id
                ORDER BY r.start DESC,r.id DESC""",
             arrayOf(Sources.AUDIO, prefs.device),
@@ -1459,6 +1467,17 @@ class Vault internal constructor(
             }
         }
         return originals.map { it to latest[it.id] }
+    }
+
+    @Synchronized internal fun localConversationBodies(ids: Collection<String>): Map<String, String> {
+        if (ids.isEmpty()) return emptyMap()
+        ids.forEach { accessible(it) }
+        return db.rawQuery(
+            "SELECT r.id,r.body FROM json_each(?) i CROSS JOIN records r ON r.id=i.value",
+            arrayOf(JSONArray(ids).toString()),
+        ).use { cursor ->
+            buildMap { while (cursor.moveToNext()) put(cursor.getString(0), cursor.getString(1)) }
+        }
     }
 
     private fun Cursor.historyRecord(): HistoryRecord {

@@ -75,6 +75,33 @@ final class RecordingRenderTests: XCTestCase {
     try await then?(save)
   }
 
+  @MainActor func testFallbackSourceIconsKeepBrandAndTemplateColorsWithoutTheReader() throws {
+    let chat = try XCTUnwrap(UIImage(named: "WeChatSource"))
+    let wave = try XCTUnwrap(UIImage(named: "RecordingSource"))
+    XCTAssertEqual(chat.renderingMode, .alwaysOriginal)
+    XCTAssertEqual(wave.renderingMode, .alwaysTemplate)
+  }
+
+  @MainActor func testFirstTimelinePaintDoesNotSwapTheWeChatIconOrReflowNativeRows() async throws {
+    let rows = [
+      ReaderRow(kind: "entry", text: "沿河步道的回程路线，经过白色木桥后在北门集合。", time: "09:30", sources: ["recording"]),
+      ReaderRow(kind: "entry", text: "沿河观鸟小组", time: "09:12", detail: "望远镜放在图书馆。", sources: ["ios.wechat"])
+    ]
+    var heights: [Int: CGFloat] = [:]
+    var drewNativeRows = false
+    let page = ScrollView {
+      MobileReader(rows: rows, leadingRun: true) { index, height in
+        Color.clear.frame(height: height).onAppear { heights[index] = height }
+      } fallback: {
+        SwiftUI.Text("原生预览").onAppear { drewNativeRows = true }
+      }
+    }
+    try await render(page, phone: Phone(), name: "first-entry-layout", settle: 500)
+    XCTAssertFalse(drewNativeRows)
+    XCTAssertEqual(heights.count, rows.count)
+    for height in heights.values { XCTAssertGreaterThan(height, MobileLayout.control) }
+  }
+
   @MainActor func testWeekdayLengthKeepsTheSameTimelineToolbarHeight() throws {
     // "Today · Wednesday" used to move three buttons to a separate row
     // on a narrow phone, even when the full-sized date still fitted.

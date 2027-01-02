@@ -109,10 +109,14 @@ func waitForAudioTestVault(_ released: () -> Bool) async throws -> Bool {
     test.addTeardownBlock { [weak scratch, weak phone, weak audio] in
       // A weak Vault can be nil before SQLite has closed the shared-memory
       // descriptor. Its directory owner survives until sqlite3_close returns.
-      let closed = try await waitForAudioTestVault { scratch == nil }
+      // The weak reference clears when deinit begins. Removing the copied
+      // speech models from the fixture directory can still be in progress.
+      let closed = try await waitForAudioTestVault {
+        scratch == nil && !FileManager.default.fileExists(atPath: root.path)
+      }
       UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite)
       guard closed else {
-        XCTFail("The test vault is still open (phone \(phone != nil), device \(audio != nil)).")
+        XCTFail("The test vault did not close and clean up (owner \(scratch != nil), phone \(phone != nil), device \(audio != nil)).")
         return
       }
       XCTAssertFalse(FileManager.default.fileExists(atPath: root.path))
@@ -754,6 +758,8 @@ final class PhoneAudioTests: XCTestCase {
     XCTAssertEqual(f.audio.activations, 2)
     XCTAssertFalse(f.audio.running)
     f.phone.setRecording(false)
+    // The switch is disabled while a busy vault drains the stop marker.
+    await f.mic.waitForSave()
     f.phone.setRecording(true)
     try await f.until { f.audio.writer != nil }
     f.mic.receive(.ended(resume: false))

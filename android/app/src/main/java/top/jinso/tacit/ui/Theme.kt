@@ -40,7 +40,7 @@ internal data class TacitPalette(
 )
 
 private val light = TacitPalette(
-    Color(0xFFFAFAFA), Color(0xFFF0F0F2), Color(0xFF121215), Color(0xFF38383E),
+    Color(0xFFFAFAFA), Color(0xFFFFFFFF), Color(0xFF121215), Color(0xFF38383E),
     Color(0xFF616169), Color(0xFF888890), Color(0xFFE1E1E5), Color(0xFF121215).copy(alpha = .055f),
     Color(0xFFB8350B), Color.White, Color(0xFFFFECE3), Color(0xFFB11B48),
     searchPaper = Color(0xFFFFDAA8),
@@ -53,15 +53,16 @@ private val dark = TacitPalette(
 )
 private val localPalette = compositionLocalOf { light }
 internal val tacitColors: TacitPalette @Composable get() = localPalette.current
+internal val LocalAccent = compositionLocalOf { ThemeAccent.ULTRAMARINE }
 
 private val caption = TextStyle(fontSize = 13.sp, lineHeight = 20.sp, fontFeatureSettings = "tnum")
-private val body = caption.copy(fontSize = 16.sp, lineHeight = 24.sp)
+private val body = caption.copy(fontSize = MobileLayout.bodySize.sp, lineHeight = 24.sp)
 private val title = body.copy(fontSize = 18.sp, lineHeight = 26.sp, fontWeight = FontWeight.Medium, lineBreak = LineBreak.Heading)
 private val heading = title.copy(fontSize = 24.sp, lineHeight = 32.sp, fontWeight = FontWeight.SemiBold)
 internal val readingTextStyle = body.copy(lineHeight = 28.sp)
-internal val timelineTitleStyle = title.copy(fontSize = 17.sp)
-internal val timelineSummaryStyle = readingTextStyle.copy(lineHeight = 26.sp, lineBreak = LineBreak.Heading)
-internal val dayTitleStyle = title.copy(fontWeight = FontWeight.SemiBold, fontSize = 32.sp, lineHeight = 40.sp, fontFeatureSettings = "tnum")
+internal val timelineTitleStyle = title.copy(fontSize = MobileLayout.headingSize.sp, fontWeight = FontWeight.SemiBold)
+internal val timelineSummaryStyle = readingTextStyle.copy(lineHeight = MobileLayout.readingLine.sp, lineBreak = LineBreak.Heading)
+internal val dayTitleStyle = title.copy(fontWeight = FontWeight.SemiBold, fontSize = MobileLayout.daySize.sp, lineHeight = 34.sp, fontFeatureSettings = "tnum")
 internal val dayOverviewStyle = title.copy(fontFamily = FontFamily.Serif, fontWeight = FontWeight.Normal, lineHeight = 30.sp)
 internal val clockStyle = caption.copy(fontWeight = FontWeight.Medium, fontFeatureSettings = "lnum, tnum")
 internal val timelineClockStyle = clockStyle.copy(
@@ -141,13 +142,16 @@ internal fun ComponentActivity.applyTacitBars(dark: Boolean?) {
 internal fun TacitSheet(
     onDismissRequest: () -> Unit, sheetState: SheetState,
     properties: ModalBottomSheetProperties = ModalBottomSheetDefaults.properties,
+    readingPage: Boolean = false,
     content: @Composable ColumnScope.() -> Unit,
 ) {
+    val handle: @Composable () -> Unit = { BottomSheetDefaults.DragHandle(color = tacitColors.faint) }
+    val radius = if (readingPage) 32.dp else MobileLayout.settingsRadius.dp
     ModalBottomSheet(
         onDismissRequest = onDismissRequest, sheetState = sheetState, properties = properties,
-        shape = RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp),
-        containerColor = tacitColors.paper, contentColor = tacitColors.ink,
-        dragHandle = { BottomSheetDefaults.DragHandle(color = tacitColors.faint) },
+        shape = RoundedCornerShape(topStart = radius, topEnd = radius),
+        containerColor = if (readingPage) tacitColors.raised else tacitColors.paper, contentColor = tacitColors.ink,
+        dragHandle = if (readingPage) null else handle,
     ) {
         val view = LocalView.current
         val lightPaper = tacitColors.ink.luminance() < .5f
@@ -190,7 +194,7 @@ internal fun TacitTheme(appearance: Appearance, content: @Composable () -> Unit)
             inverseSurface = ink, inverseOnSurface = paper, inversePrimary = onAccent,
         )
     }
-    CompositionLocalProvider(localPalette provides palette, LocalReduceMotion provides reduce) {
+    CompositionLocalProvider(localPalette provides palette, LocalAccent provides appearance.accent, LocalReduceMotion provides reduce) {
         MaterialTheme(colorScheme = colors, typography = tacitTypography, shapes = tacitShapes, content = content)
     }
 }

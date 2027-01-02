@@ -1,6 +1,6 @@
 import { sessionReadback } from "../record/sessionReadback";
 import { searchHitRange } from "../../../packages/record/search-snippet";
-import { foldPreview, graphemes, searchPattern, searchSnippet } from "./highlight";
+import { foldPreview, graphemes, searchPattern, searchSnippet } from "../../../packages/tacit-ui/search/highlight";
 import type { RecordSummary } from "../backendTypes";
 import { appendTurn, audioSource, sessionSource, type SpokenTurn } from "./askText";
 

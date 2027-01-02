@@ -1,3 +1,4 @@
+import { invoke, onMac } from "../bridge";
 import { playAudio } from "../playAudio";
 import { cleanup, effect, signal, View } from "nsh";
 import { api } from "../api";
@@ -22,6 +23,7 @@ function SamplePlayer(p: { sample: Sample }) {
   const note = w.note(p.sample.at, p.sample.said);
   const clip = read(
     async () => {
+      if (onMac()) return invoke<number[]>("mac_voice_peaks", { id: p.sample.id });
       const response = await api.voiceSample(p.sample.id);
       const bytes = Uint8Array.from(atob(response.data), (char) => char.charCodeAt(0));
       return waveformPeaks(bytes);

@@ -20,7 +20,8 @@ import {
 } from "./note";
 import { timelineWords } from "./words";
 
-function Moment(p: {
+export function Moment(p: {
+  id?: string;
   label: string;
   value: NoteMoment;
   change: (v: NoteMoment) => void;
@@ -55,7 +56,7 @@ function Moment(p: {
     <Row>
       <Label>{p.label}</Label>
       <DateButton
-        id={p.from ? "note-end-day" : "note-start-day"}
+        id={p.id ? p.id + "-day" : p.from ? "note-end-day" : "note-start-day"}
         label={p.label + " " + t("日期", "date")}
         value={p.value.day}
         min={p.from}
@@ -64,7 +65,7 @@ function Moment(p: {
         change={(day) => p.change({ ...p.value, day })}
       />
       <Field
-        id={p.from ? "note-end" : "note-start"}
+        id={p.id ?? (p.from ? "note-end" : "note-start")}
         label={p.label + " " + t("时间", "time")}
         value={p.value.time}
         width={90}

@@ -41,6 +41,15 @@ class DayActivityStripTest {
         assertEquals(listOf(1f, .4f, 0f, .8f), coverage.toList())
     }
 
+    @Test fun activityMarksUseTheSamePitchAsIphoneAndStayInsideEachClip() {
+        val first = at("10:00")
+        val last = first.plusSeconds(16)
+        val spans = listOf(TimelineDayRange(first, first.plusSeconds(12)),
+            TimelineDayRange(last.minusMillis(250), last))
+        val marks = dayCoverage(spans, first, last, 16, markPitch = 6f)
+        assertEquals(listOf(0f, .5f, 1f, 1f, .5f, 0f, 0f, .5f, 1f, 1f, .5f, 0f, 0f, 0f, 0f, .25f), marks.toList())
+    }
+
     @Test fun subpixelClipsConserveTheirDurationAtEveryDensity() {
         val start = at("00:00")
         val spans = List(1000) { i ->
@@ -153,5 +162,65 @@ class DayActivityStripTest {
         val long = items.getValue("night").copy(start = bounds.start.minusSeconds(60),
             end = bounds.end.plusSeconds(60), activeSeconds = 23 * 3600.0 + 120)
         assertEquals(listOf(bounds), dayActivity(listOf(shared(long)), date, pacific).all)
+    }
+
+    private fun TimelineScale.nearest(fraction: Double) = nearestIndex(fraction)?.let(points::get)
+
+    @Test fun timeRulerAgreesWithIPhoneOnTiesAndDoesNotLoseRepeatedTimes() {
+        val data = fixture("mobile-ruler")
+        val start = at("08:00")
+        val times = data.getJSONArray("offsets")
+        val entries = List(times.length()) { index -> TimelineMark(index.toString(), start.plusSeconds(times.getLong(index))) }
+        val scale = TimelineScale(start, entries.first().at, entries)
+        assertEquals(entries, scale.points)
+        val marks = data.getJSONArray("majorOffsets")
+        assertEquals(List(marks.length()) { start.plusSeconds(marks.getLong(it)) },
+            dayTicks(start, entries.first().at, zone).filter { it.major }.map { it.at })
+        for (sample in data.getJSONArray("pinCases").objects()) {
+            val locations = sample.getJSONArray("locations")
+            val pins = buildList { scale.forEachPin(sample.getDouble("width")) { add(it) } }
+            assertEquals(List(locations.length()) { locations.getDouble(it) }, pins)
+        }
+        val hits = data.getJSONArray("hits")
+        for (i in 0 until hits.length()) {
+            val hit = hits.getJSONObject(i)
+            assertEquals(hit.getInt("row"), scale.nearestIndex(hit.getDouble("fraction")))
+        }
+    }
+
+    @Test fun rulerFindsNearestVisibleRowAcrossTenThousandRecords() {
+        val start = at("05:50")
+        val points = List(10_000) { TimelineMark("turn-$it", start.plusSeconds(2L * it)) }
+        val scale = TimelineScale(start, start.plusSeconds(20_000), listOf(
+            TimelineMark("outside", start.minusSeconds(1)), TimelineMark("first", points[400].at),
+        ) + points)
+        assertEquals(10_001, scale.points.size)
+        val pins = buildList { scale.forEachPin(300.0) { add(it) } }
+        val expected = mutableListOf<Double>()
+        for (point in scale.points.asReversed()) {
+            val x = (scale.fraction(point.at) * 300).coerceIn(1.25, 298.75)
+            if (expected.isEmpty() || x >= expected.last() + 4) expected.add(x)
+        }
+        assertEquals(expected, pins)
+        assertTrue(pins.size <= 75)
+        assertEquals("turn-0", scale.nearest(-1.0)?.key)
+        assertEquals("turn-9999", scale.nearest(2.0)?.key)
+        assertEquals("first", scale.nearest(800.0 / 20_000)?.key)
+        assertEquals("first", scale.nearest(799.0 / 20_000)?.key)
+        assertEquals("turn-399", scale.nearest(798.9 / 20_000)?.key)
+        assertEquals(null, scale.nearest(Double.NaN))
+        points.indices.step(57).forEach { index ->
+            assertEquals(points[index].at, scale.nearest(scale.fraction(points[index].at))?.at)
+        }
+    }
+
+    @Test fun rulerUsesOnlyVisibleDestinationsBeforeAndAfterExpandingAFold() {
+        val group = listOf("sample", "compare").map { shared(items.getValue(it)) }
+        val fold = TimelineLine.Fold("heading", group, false)
+        val hidden = timelineAnchors(listOf(fold))
+        assertEquals(listOf("heading", "heading"), hidden.map { it.key })
+        val open = timelineAnchors(listOf(fold.copy(open = true)) + group.map { TimelineLine.Row(it, member = true) })
+        assertEquals(group.map { it.key }, open.map { it.key })
+        assertEquals(hidden.map { it.at }, open.map { it.at })
     }
 }

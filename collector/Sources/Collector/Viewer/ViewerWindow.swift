@@ -13,6 +13,7 @@ private final class ReaderWindow: NSWindow {
   let store: ViewerStore
   var onClose: (() -> Void)?
   private var window: NSWindow?
+  private static let developmentIcon = AppIconArt.image(size: 512)
 
   init(store: ViewerStore) {
     self.store = store
@@ -21,6 +22,8 @@ private final class ReaderWindow: NSWindow {
     // 听写仍可用系统快捷键启动。
     UserDefaults.standard.register(defaults: ["NSDisabledDictationMenuItem": true])
     LiveScroll.install()
+    NotificationCenter.default.addObserver(self, selector: #selector(displayChanged),
+      name: NSApplication.didChangeScreenParametersNotification, object: nil)
   }
 
   func showOnLaunch(source: DiagnosticLog.LaunchSource, firstPreparedAt: Date?) {
@@ -39,23 +42,31 @@ private final class ReaderWindow: NSWindow {
   }
 
   func show(_ entry: ViewerEntry? = nil) {
+    if entry != nil { store.nativePlace = nil }
     switch entry {
     case .timeline: store.showReview()
     case .timelineDay(let day): store.showReview(day)
     case .link(let link): store.show(link)
     case .settings: store.showSettings()
-    case .pending: store.showPending()
+    case .backend: store.openBackendSettings()
+    case .pending: store.showPending(); store.timelinePendingExpanded = true
     case .record(let id, let date):
       store.showDayRecords(date, record: id)
     case .recentDeletion: store.requestRecentDeletion()
     case .agentReads: store.showSettings(.privacy, page: .audit)
     case nil:
-      if window?.isVisible != true { store.showReview() }
+      if window == nil && store.settingsPresented { store.closeSettings() }
     }
-    if NSApp.activationPolicy() != .regular { NSApp.setActivationPolicy(.regular) }
+    if let entry, let active = store.nativeReader {
+      switch entry {
+      case .recentDeletion: break
+      default: active.navigate(MacReader.Location(store).json)
+      }
+    }
     if window == nil { window = makeWindow() }
+    if NSApp.activationPolicy() != .regular { NSApp.setActivationPolicy(.regular) }
     // 打包的应用用包里的图标（macOS 26 起随外观切换深色、染色）；只有直接跑源码时没有图标，才自己画一个。
-    if Bundle.main.object(forInfoDictionaryKey: "CFBundleIconName") == nil { NSApp.applicationIconImage = AppIconArt.image(size: 512) }
+    if Bundle.main.object(forInfoDictionaryKey: "CFBundleIconName") == nil { NSApp.applicationIconImage = Self.developmentIcon }
     rebuildMenu()
     window?.makeKeyAndOrderFront(nil)
     NSApp.activate()
@@ -78,6 +89,7 @@ private final class ReaderWindow: NSWindow {
   /// 换一份全新的根视图，丢掉旧后台留下的页面状态。只换视图、不换窗口内容控制器：
   /// 换控制器会让系统按新内容重算窗口大小，切换后台后窗口忽大忽小（2026-11-24 虚拟机联调发现）。
   func replaceRoot() {
+    store.nativeReader?.stop()
     rootGeneration += 1
     hosting?.rootView = Self.root(store, rootGeneration)
   }
@@ -86,9 +98,14 @@ private final class ReaderWindow: NSWindow {
   private var rootGeneration = 0
   static let minimumContentSize = NSSize(width: 1080, height: 640)
 
-  private static func root(_ store: ViewerStore, _ generation: Int) -> AnyView {
-    AnyView(
-      AppLanguageScope { ViewerAppearanceScope { RootView().environment(store).id(generation) } }
+  private static func root(_ store: ViewerStore, _ generation: Int, opening: Bool = false) -> AnyView {
+    // Only an explicit opening can start the engine early. A binding
+    // change, locked screen or pending restore must wait for the new root.
+    let prepared = opening && !store.awaitingHistoryChoice && !WindowVisibility.sessionLocked
+      ? MacReader(store: store) : nil
+    _ = prepared?.start(opening: true)
+    return AnyView(
+      AppLanguageScope { ViewerAppearanceScope { RootView(prepared: prepared).environment(store).id(generation) } }
         .defaultAppStorage(store.preferences)
     )
   }
@@ -101,49 +118,111 @@ private final class ReaderWindow: NSWindow {
     return NSRect(x: x, y: y, width: width, height: height)
   }
 
+  // A display with a smaller work area must still expose both ends of the
+  // toolbar. AppKit resets contentMinSize when installing a view controller.
+  static func constrain(_ window: NSWindow, in visible: NSRect) {
+    let minimum = NSSize(width: min(minimumContentSize.width, visible.width),
+                         height: min(minimumContentSize.height, visible.height))
+    // With fullSizeContentView the minimum frame includes the title bar.
+    // Merely increasing minSize does not grow a restored frame on AppKit.
+    if window.minSize != minimum { window.minSize = minimum }
+    var frame = window.frame
+    frame.size.width = max(frame.width, minimum.width)
+    frame.size.height = max(frame.height, minimum.height)
+    let target = fit(frame, in: visible)
+    if target != window.frame { window.setFrame(target, display: false) }
+  }
+
+  @objc private func displayChanged() {
+    guard let window, !window.styleMask.contains(.fullScreen),
+          let visible = (window.screen ?? NSScreen.main)?.visibleFrame else { return }
+    Self.constrain(window, in: visible)
+  }
+
+  func windowDidChangeScreen(_ notification: Notification) {
+    // Moving between two normal screens must not snap a straddling window.
+    guard let window, let visible = window.screen?.visibleFrame,
+          window.minSize != Self.minimumContentSize ||
+          visible.width < Self.minimumContentSize.width || visible.height < Self.minimumContentSize.height else { return }
+    displayChanged()
+  }
+
+  static func install(_ hosting: NSHostingController<AnyView>, in w: NSWindow) {
+    // A root NSHostingView writes its own contentMinSize during every
+    // constraints update, even with sizingOptions = []. Keep AppKit in
+    // charge of the bounds while retaining SwiftUI's sheet presentation.
+    let container = NSViewController()
+    container.view = NSView(frame: w.contentView?.bounds ?? w.contentLayoutRect)
+    container.addChild(hosting)
+    hosting.view.frame = container.view.bounds
+    hosting.view.autoresizingMask = [.width, .height]
+    container.view.addSubview(hosting.view)
+    w.contentViewController = container
+  }
+
   private func makeWindow() -> NSWindow {
-    let hosting = NSHostingController(rootView: Self.root(store, rootGeneration))
-    hosting.sceneBridgingOptions = [.toolbars, .title]
+    let hosting = NSHostingController(rootView: Self.root(store, rootGeneration, opening: true))
+    hosting.sceneBridgingOptions = []
     // 窗口大小只由用户和上次保存的位置决定，不随 SwiftUI 内容的理想尺寸变化。
     hosting.sizingOptions = []
     self.hosting = hosting
-    let w = ReaderWindow(contentViewController: hosting)
+    let w = ReaderWindow(contentRect: NSRect(x: 0, y: 0, width: 1360, height: 880),
+                         styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+                         backing: .buffered, defer: true)
     w.appearance = ViewerAppearance.saved(in: store.preferences).windowAppearance
-    w.page = { [store] in store.settingsReturnTitle }
-    w.styleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
+    w.page = { [store] in store.nativeReader?.title ?? store.settingsReturnTitle }
     w.toolbarStyle = .unified
-    // 标题栏不铺白底、不画分隔线：纸面一直铺到窗口顶端，下沿的渐隐由 RootView 画（docs/ui.md 第 4 节）。
+    // Let AppKit lay out the traffic lights and titlebar drag region at
+    // unified toolbar height. NSH supplies the controls, not a second title.
+    let toolbar = NSToolbar(identifier: "Tacit.Reader")
+    toolbar.displayMode = .iconOnly
+    toolbar.allowsUserCustomization = false
+    w.toolbar = toolbar
     w.titlebarAppearsTransparent = true
     w.titlebarSeparatorStyle = .none
-    // 首次打开就可能落在无标题页面。后续页面标题由 SwiftUI 桥接到窗口。
+    // The NSH toolbar displays the page title. Embedded settings must not
+    // leave another title next to the traffic lights after navigation.
+    w.titleVisibility = .hidden
     w.title = ""
-    w.contentMinSize = Self.minimumContentSize
-    w.setContentSize(NSSize(width: 1360, height: 880))
     w.isReleasedWhenClosed = false
     w.delegate = self
     if !w.setFrameUsingName("RecordAnythingMain") { w.center() }
     // 设自动保存名会再套一次保存的位置（换过分辨率时系统还会按比例放大），所以最后再收进屏幕。
     w.setFrameAutosaveName("RecordAnythingMain")
-    if let visible = (w.screen ?? NSScreen.main)?.visibleFrame { w.setFrame(Self.fit(w.frame, in: visible), display: false) }
+    let visible = (w.screen ?? NSScreen.main)?.visibleFrame
+    if let visible { w.setFrame(Self.fit(w.frame, in: visible), display: false) }
+    // Mount NSH at the restored size. Installing a controller in the
+    // initializer would first lay out the full page at its fitting size.
+    Self.install(hosting, in: w)
+    if let visible { Self.constrain(w, in: visible) } else { w.minSize = Self.minimumContentSize }
     return w
   }
 
   func windowWillClose(_ notification: Notification) {
     store.mediaImport = nil
+    store.systemSheet = nil
+    store.nativeReader?.stop()
+    hosting?.rootView = AnyView(EmptyView())
+    hosting = nil
+    WindowVisibility.close()
+    window?.delegate = nil
+    window = nil
     onClose?()
     DispatchQueue.main.async { [weak self] in
+      guard self?.window == nil else { return }
       NSApp.setActivationPolicy(.accessory)
-      if let window = self?.window { WindowVisibility.update(window) }
     }
   }
 
   func windowDidChangeOcclusionState(_ notification: Notification) {
     if let window { WindowVisibility.update(window) }
+    store.nativeReader?.visibility(gained: false)
   }
 
   func windowDidBecomeKey(_ notification: Notification) {
     // 从系统设置返回时没有授权回调，设置和准备清单共用这份状态。
     store.refreshCapture()
+    store.nativeReader?.visibility(gained: true)
   }
 
   // MARK: 菜单
@@ -195,6 +274,8 @@ private final class ReaderWindow: NSWindow {
     zoomInAlias.isHidden = true
     zoomInAlias.allowsKeyEquivalentWhenHidden = true
     submenu(L10n.text(zh: "显示", en: "View"), [
+      item(L10n.text(zh: "切换侧栏", en: "Toggle Sidebar"), #selector(toggleSidebar), "s", [.control, .command], target: self),
+      .separator(),
       item(L10n.text(zh: "实际大小", en: "Actual Size"), #selector(textSize(_:)), "0", target: self, tag: 0),
       item(L10n.text(zh: "放大", en: "Zoom In"), #selector(textSize(_:)), "+", target: self, tag: 1),
       zoomInAlias,
@@ -217,10 +298,11 @@ private final class ReaderWindow: NSWindow {
   @objc func go(_ sender: NSMenuItem) {
     switch sender.tag {
     case 0: store.showReview()
-    case 1: store.section = .search
+    case 1: store.section = .search; store.path = []
     case 3: store.showSettings()
-    default: break
+    default: return
     }
+    store.nativeReader?.navigate(MacReader.Location(store).json)
   }
   private var closeWindowTitle: String {
     let capture = store.capture
@@ -245,13 +327,16 @@ private final class ReaderWindow: NSWindow {
     }
     if let next, next != current { store.preferences.set(next.rawValue, forKey: ReadingTextSize.preferenceKey) }
   }
-  @objc func addNote() { store.addingNote = true }
+  @objc func toggleSidebar() { store.nativeReader?.send("mac-sidebar") }
+  @objc func addNote() { store.nativeReader?.send("mac-note") }
   @objc func importMedia() { store.beginMediaImport() }
   @objc func find() {
     store.section = .search
     store.wantsSearchFocus = true
+    store.nativeReader?.navigate(["page": "search", "find": true])
   }
   @objc func turnDay(_ sender: NSMenuItem) {
+    if let reader = store.nativeReader { reader.send("mac-turn-day", sender.tag); return }
     let today = Calendar.current.startOfDay(for: .now)
     let day = store.shownDay(today: today)
     if sender.tag == 0 { day.wrappedValue = today } else { day.shiftDay(by: sender.tag, through: today) }
@@ -287,6 +372,8 @@ private final class ReaderWindow: NSWindow {
   /// 撤销、重做交给当前焦点所在控件的撤销管理器（包括补写、修正这些弹出窗口里的输入框）。
   private var focusedUndoManager: UndoManager? { NSApp.keyWindow?.firstResponder?.undoManager }
   func validateMenuItem(_ item: NSMenuItem) -> Bool {
+    if store.nativeReader?.modal == true,
+       [#selector(addNote), #selector(importMedia), #selector(find), #selector(go(_:)), #selector(turnDay(_:))].contains(where: { $0 == item.action }) { return false }
     switch item.action {
     case #selector(undoInFocus(_:)): return focusedUndoManager?.canUndo ?? false
     case #selector(redoInFocus(_:)): return focusedUndoManager?.canRedo ?? false
@@ -302,6 +389,7 @@ private final class ReaderWindow: NSWindow {
       default: current != .standard
       }
     case #selector(turnDay(_:)):
+      if item.tag < 0 && !store.path.isEmpty { return window?.attachedSheet == nil }
       return store.section == .review && store.path.isEmpty && window?.attachedSheet == nil && (item.tag < 0 || store.reviewDay != nil)
     default: return true
     }

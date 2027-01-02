@@ -39,6 +39,8 @@ New recordings use encrypted, lossless FLAC when it saves space. While charging,
 
 You'll need Android SDK 35, NDK 28.2.13676358, CMake 3.22.1, Git, JDK 17, cached Gradle dependencies, and both sherpa-onnx AARs in `app/libs/`. The app packages the QNN-compatible `arm64-v8a` AAR. The CPU AAR is the upstream dependency used to produce it. The first native build fetches pinned qwen-asr and libFLAC sources. CMake verifies the libFLAC archive against its pinned SHA-256. Model weights are downloaded only when requested in the app.
 
+Install Bun and Rust 1.97 or later. Run `rustup target add aarch64-linux-android`. Gradle builds the mobile NSH runtime from `native/nsh-mobile/Cargo.lock` and bundles the shared reader as local bytecode. The first build needs access to the locked Cargo packages and the pinned NSH compiler. For an offline build, warm both caches first. Gradle’s offline flag only controls Gradle dependency resolution. To check just the reader, run `bun scripts/mobile-ui.ts check` from the repository root.
+
 ```sh
 export JAVA_HOME=/opt/homebrew/opt/openjdk@17
 export ANDROID_HOME="$HOME/Library/Android/sdk"

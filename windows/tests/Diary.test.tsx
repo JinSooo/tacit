@@ -121,7 +121,7 @@ test("language and appearance change in the current window, including the timeli
   await a.press("id:appearance-dark");
   await a.press("id:language");
   await a.press("English");
-  await a.waitFor("Back to Tacit");
+  await a.waitFor("Back to Timeline");
   await a.waitFor("Appearance");
   await a.press("id:leave-settings");
   await a.waitFor("Timeline");
@@ -130,6 +130,6 @@ test("language and appearance change in the current window, including the timeli
   await a.press("id:appearance-light");
   await a.press("id:language");
   await a.press("中文");
-  await a.waitFor("返回 Tacit");
+  await a.waitFor("返回时间线");
   await a.waitFor("外观");
 });

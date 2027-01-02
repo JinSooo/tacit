@@ -1,4 +1,6 @@
+import { onMac } from "../bridge";
 import {
+  announce,
   batch,
   cleanup,
   computed,
@@ -44,7 +46,7 @@ import type { AskEvidence, AskScope } from "./askTypes";
 import { Filters } from "./Filters";
 import { knownQuoteMarks, rememberQuoteMarks, type MarkPage } from "./quoteMarks";
 import { bounds, independentFailure, markPage, searchBatch, type SearchFilter, type SearchResults } from "./results";
-import { SearchRow } from "./Rows";
+import { matchLabel, SearchRow } from "./Rows";
 import { hits, type Hit } from "./hits";
 import { beingDeleted } from "../timeline/SegmentActions";
 import { searchWords } from "./words";
@@ -442,6 +444,7 @@ export function SearchPage(p: { projects: Project[] }) {
     if (next < 0) selected.set(-1);
     if (!rows[next]) return;
     selected.set(next);
+    announce(matchLabel(rows[next]));
     list?.scrollToIndex({ index: next, viewPosition: 0.5 });
   }
   const editing = signal(false);
@@ -526,13 +529,22 @@ export function SearchPage(p: { projects: Project[] }) {
       </Stack>
     );
   }
+  // AppKit keeps the question adjacent to the field. On Windows the
+  // filters keep their position as the question appears and disappears.
+  const filters = () => (
+    <Filters
+      projects={p.projects}
+      hasMarks={canQuote() && (probing.value() ?? knownQuoteMarks(generation()))}
+      findings={result()?.records.map((r) => r.source) ?? []}
+    />
+  );
   return (
     <View
       testID="search"
-      style={{ flex: 1, paddingHorizontal: pageInset() - rowEdge, paddingTop: pageTop() + 4, alignItems: "center" }}
+      style={{ flex: 1, paddingHorizontal: pageInset() - rowEdge, paddingTop: pageTop(), alignItems: "center" }}
     >
       <View style={{ width: "100%", maxWidth: columnWidth + 2 * rowEdge, flex: 1, gap: 12 }}>
-        <View style={{ paddingHorizontal: rowEdge, gap: 12 }}>
+        <View style={{ paddingHorizontal: rowEdge, gap: 4 }}>
           <View
             testID="search-field"
             style={{
@@ -543,17 +555,16 @@ export function SearchPage(p: { projects: Project[] }) {
               paddingLeft: 12,
               paddingRight: 6,
               borderRadius: 9,
-              backgroundColor: c().group,
+              backgroundColor: c().sidebar,
               borderWidth: 1,
-              borderColor: "transparent",
+              borderColor: c().line,
             }}
             focusWithinStyle={{
-              borderColor: c().accent,
-              backgroundColor: c().field,
-              boxShadow: "0 0 0 3px " + c().accent + "1A",
+              borderColor: c().border,
+              boxShadow: "0 0 0 1px " + c().wash,
             }}
           >
-            <Icon name="magnifying-glass" color={editing() ? c().accent : c().muted} size={16} />
+            <Icon name="magnifying-glass" color={c().muted} size={16} />
             <View style={{ flex: 1 }}>
               <Field
                 embedded
@@ -574,12 +585,8 @@ export function SearchPage(p: { projects: Project[] }) {
               <Tool compact size={14} icon="x" label={l.clear} id="clear-search" onPress={clear} />
             ) : null}
           </View>
-          <View style={{ gap: 4 }}>
-            <Filters
-              projects={p.projects}
-              hasMarks={canQuote() && (probing.value() ?? knownQuoteMarks(generation()))}
-              findings={result()?.records.map((r) => r.source) ?? []}
-            />
+          <View style={{ gap: 8 }}>
+            {!onMac() ? filters() : null}
             {query() && !current().length ? (
               <View
                 testID="ask"
@@ -608,16 +615,13 @@ export function SearchPage(p: { projects: Project[] }) {
                   {query()}
                 </Label>
                 {askingAllowed() ? (
-                  <View
-                    style={{ backgroundColor: c().wash, borderRadius: 5, paddingHorizontal: 6, paddingVertical: 1 }}
-                  >
-                    <Label tone="muted" size={12}>
-                      {armed() ? "↵" : "Ctrl+Enter"}
-                    </Label>
-                  </View>
+                  <Label tone="muted" size={12}>
+                    {armed() ? "↵" : onMac() ? "⌘↩" : "Ctrl+Enter"}
+                  </Label>
                 ) : null}
               </View>
             ) : null}
+            {onMac() ? filters() : null}
           </View>
         </View>
         <List

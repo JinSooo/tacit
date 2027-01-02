@@ -21,6 +21,7 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
@@ -175,8 +176,8 @@ internal fun SettingsPage(
                 Column(
                     Modifier.fillMaxSize().background(tacitColors.paper)
                         .verticalScroll(if (shown.current == null) homeScroll else rememberScrollState())
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(16.dp),
+                        .padding(horizontal = 16.dp, vertical = if (shown.current == null) 28.dp else 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(if (shown.current == null) 24.dp else 16.dp),
                 ) {
                     when (shown.current) {
                         SettingsRoutes.MAC -> MacConnectionPage(app)
@@ -255,7 +256,7 @@ private fun rememberRecordingSettings(
 
 /** These rows keep their places as models download or a problem clears. */
 @Composable
-internal fun RecordingSettingsRows(status: RecordingSettingsStatus, open: (String) -> Unit) {
+internal fun RecordingSettingsRows(status: RecordingSettingsStatus, mac: MacStatus? = null, open: (String) -> Unit) {
     val strings = uiStrings()
     val transcription = when {
         status.preparing -> strings.text(R.string.models_in_progress)
@@ -264,20 +265,35 @@ internal fun RecordingSettingsRows(status: RecordingSettingsStatus, open: (Strin
         status.cloud == false -> strings.text(R.string.transcription_on_device)
         else -> null
     }
-    SettingsRow(strings.text(R.string.speech_transcription), icon = PhIcons.Subtitles, value = transcription,
-        problem = status.modelsReady == false && !status.preparing, onClick = { open(SettingsRoutes.SPEECH) })
-    GroupDivider(afterIcon = true)
-    SettingsRow(strings.text(R.string.ai_summaries), icon = PhIcons.Sparkle, status = status.summaryProblem,
-        value = status.summaryModel.takeIf { status.summaryProblem == null },
-        problem = status.summaryProblem != null, onClick = { open(SettingsRoutes.SUMMARY) },
-        trailing = status.retrySummary?.let { retry -> { TextAction(strings.text(R.string.retry), retry) } })
-    GroupDivider(afterIcon = true)
-    SettingsRow(strings.text(R.string.saved_voices), icon = PhIcons.UserSound, onClick = { open(SettingsRoutes.VOICES) })
-    GroupDivider(afterIcon = true)
-    val problems = status.backgroundProblems
-    SettingsRow(strings.text(R.string.background_operation), icon = PhIcons.Pulse,
-        value = if (problems > 0) strings.quantity(R.plurals.setup_problem_count, problems, countLabel(problems)) else null,
-        problem = problems > 0, onClick = { open(SettingsRoutes.BACKGROUND) })
+    GroupCard {
+        val macValue = when {
+            mac == null -> null
+            mac.removed -> strings.text(R.string.removed)
+            mac.name == null -> strings.text(R.string.not_connected)
+            else -> mac.name
+        }
+        SettingsRow(strings.text(R.string.connect_mac), icon = PhIcons.Computer, value = macValue,
+            problem = mac?.removed == true, onClick = { open(SettingsRoutes.MAC) })
+        GroupDivider(afterIcon = true)
+        SettingsRow(strings.text(R.string.ai_summaries), icon = PhIcons.Text, status = status.summaryProblem,
+            value = status.summaryModel.takeIf { status.summaryProblem == null },
+            problem = status.summaryProblem != null, onClick = { open(SettingsRoutes.SUMMARY) },
+            trailing = status.retrySummary?.let { retry -> { TextAction(strings.text(R.string.retry), retry) } })
+    }
+    SettingsSection {
+        GroupLabel(strings.text(R.string.speech_transcription))
+        GroupCard {
+            SettingsRow(strings.text(R.string.transcription_method), icon = PhIcons.Wave, value = transcription,
+                problem = status.modelsReady == false && !status.preparing, onClick = { open(SettingsRoutes.SPEECH) })
+            GroupDivider(afterIcon = true)
+            SettingsRow(strings.text(R.string.saved_voices), icon = PhIcons.UserSound, onClick = { open(SettingsRoutes.VOICES) })
+            GroupDivider(afterIcon = true)
+            val problems = status.backgroundProblems
+            SettingsRow(strings.text(R.string.background_operation), icon = PhIcons.Pulse,
+                value = if (problems > 0) strings.quantity(R.plurals.setup_problem_count, problems, countLabel(problems)) else null,
+                problem = problems > 0, onClick = { open(SettingsRoutes.BACKGROUND) })
+        }
+    }
 }
 
 @Composable
@@ -308,48 +324,47 @@ private fun SettingsHome(
         }
     }
     val start = rememberRecordingStarter(app, audio, notify) { capture = audio.state() }
-    GroupCard {
-        // The whole row is the switch, so it is one large target and reads as one control.
-        SettingsRow(strings.text(R.string.recording), icon = PhIcons.Microphone, checked = on,
-            status = when {
-                stopWarning != null -> strings.text(stopWarning)
-                capture.starting -> strings.text(capture.message ?: R.string.recording_notification_starting)
-                !on -> strings.text(R.string.recording_consent)
-                else -> null
-            },
-            problem = stopWarning != null, onClick = {
-                if (on) {
-                    audio.stop()
-                    capture = audio.state()
-                    app.recentOperations.record(DiagnosticButton.CAPTURE_PAUSE)
-                } else start()
-            }, trailing = { RecordingSwitch(on) })
-        GroupDivider(afterIcon = true)
-        CallTrialSettings(notify)
-        RecordingSettingsRows(recording, open)
-    }
-    GroupCard {
-        val macValue = when {
-            mac == null -> null
-            mac.removed -> strings.text(R.string.removed)
-            mac.name == null -> strings.text(R.string.not_connected)
-            else -> mac.name
+    SettingsSection {
+        GroupCard {
+            // The whole row is the switch, so it is one large target and reads as one control.
+            SettingsRow(strings.text(R.string.recording), leading = { RecordingMark(on) }, checked = on,
+                status = when {
+                    stopWarning != null -> strings.text(stopWarning)
+                    capture.starting -> strings.text(capture.message ?: R.string.recording_notification_starting)
+                    else -> null
+                },
+                problem = stopWarning != null, onClick = {
+                    if (on) {
+                        audio.stop()
+                        capture = audio.state()
+                        app.recentOperations.record(DiagnosticButton.CAPTURE_PAUSE)
+                    } else start()
+                }, trailing = { RecordingSwitch(on) })
+            GroupDivider(afterIcon = true)
+            CallTrialSettings(notify)
         }
-        // The row keeps its name; the computer's name beside it already says it is connected.
-        SettingsRow(strings.text(R.string.connect_mac), icon = PhIcons.Devices, value = macValue, problem = mac?.removed == true,
-            onClick = { open(SettingsRoutes.MAC) })
+        if (!on && stopWarning == null) GroupNote(strings.text(R.string.recording_consent))
     }
-    GroupCard {
-        SettingsRow(strings.text(R.string.audio_retention), icon = PhIcons.Timer, value = retention?.let(format::retentionLabel),
-            onClick = { open(SettingsRoutes.RETENTION) })
-        GroupDivider(afterIcon = true)
-        SettingsRow(strings.text(R.string.free_up_space), icon = PhIcons.Broom, onClick = { open(SettingsRoutes.FREE_SPACE) })
-        GroupDivider(afterIcon = true)
-        SettingsRow(strings.text(R.string.cloud_backup), icon = PhIcons.CloudArrowUp, onClick = { open(SettingsRoutes.CLOUD_BACKUP) })
-        GroupDivider(afterIcon = true)
-        SettingsRow(strings.text(R.string.phone_archive), icon = PhIcons.Archive, onClick = { open(SettingsRoutes.PHONE_ARCHIVE) })
-        GroupDivider(afterIcon = true)
-        RecentOperationsRow { open(SettingsRoutes.RECENT_OPERATIONS) }
+    RecordingSettingsRows(recording, mac, open)
+    SettingsSection {
+        GroupLabel(strings.text(R.string.settings_on_device))
+        GroupCard {
+            SettingsRow(strings.text(R.string.audio_retention), icon = PhIcons.ClockCounterClockwise,
+                value = retention?.let(format::retentionLabel), onClick = { open(SettingsRoutes.RETENTION) })
+            GroupDivider(afterIcon = true)
+            SettingsRow(strings.text(R.string.free_up_space), icon = PhIcons.Broom, onClick = { open(SettingsRoutes.FREE_SPACE) })
+        }
+        GroupNote(strings.text(R.string.settings_audio_expires))
+    }
+    SettingsSection {
+        GroupLabel(strings.text(R.string.settings_archive))
+        GroupCard {
+            SettingsRow(strings.text(R.string.phone_archive), icon = PhIcons.Archive, onClick = { open(SettingsRoutes.PHONE_ARCHIVE) })
+            GroupDivider(afterIcon = true)
+            SettingsRow(strings.text(R.string.cloud_backup), icon = PhIcons.CloudArrowUp, onClick = { open(SettingsRoutes.CLOUD_BACKUP) })
+            GroupDivider(afterIcon = true)
+            RecentOperationsRow { open(SettingsRoutes.RECENT_OPERATIONS) }
+        }
     }
     GroupCard {
         AppearanceRow(app.prefs)
@@ -363,17 +378,20 @@ private fun SettingsHome(
 
 /** Stretch just the track while the thumb is in transit. The row owns the hit target and checked state. */
 @Composable
-internal fun RecordingSwitch(checked: Boolean) {
+internal fun RecordingSwitch(checked: Boolean, enabled: Boolean = true) {
     val position by recordingCapsule(checked)
     // Reset Material's own thumb animation on the same frame as the track.
     key(if (feedbackEnabled) null else checked) {
         Switch(
-            checked, onCheckedChange = null, modifier = Modifier.graphicsLayer {
+            checked, onCheckedChange = null, enabled = enabled, thumbContent = { Box(Modifier.size(20.dp)) },
+            modifier = Modifier.graphicsLayer {
                 val travel = 4f * position * (1f - position)
                 scaleX = 1f + .12f * travel
                 scaleY = 1f - .10f * travel
             },
-            colors = SwitchDefaults.colors(checkedTrackColor = tacitColors.accent, checkedThumbColor = tacitColors.paper),
+            colors = SwitchDefaults.colors(checkedTrackColor = tacitColors.accent, checkedThumbColor = Color.White,
+                uncheckedTrackColor = tacitColors.faint.copy(alpha = .46f), uncheckedBorderColor = Color.Transparent,
+                uncheckedThumbColor = Color.White),
         )
     }
 }

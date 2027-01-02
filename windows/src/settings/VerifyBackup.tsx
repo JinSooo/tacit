@@ -1,3 +1,4 @@
+import { onMac, invoke } from "../bridge";
 import { signal } from "nsh";
 import { api, type HistoryBackupKeyFormat, type HistoryBackupVerification } from "../api";
 import { formatReadingDate } from "../dates";
@@ -12,7 +13,7 @@ export function VerifyBackup() {
       <Button
         label={l("核验…", "Verify…")}
         id="verify-history"
-        onPress={() => present(() => <HistoryBackupDialog />)}
+        onPress={() => onMac() ? void invoke("mac_verify_history").catch(() => {}) : present(() => <HistoryBackupDialog />)}
       />
     </Setting>
   );

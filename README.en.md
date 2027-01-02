@@ -1,4 +1,4 @@
-<!-- source: README.md @ a42c5999d6f5b4f656913c647c8e82bc2d39eccd -->
+<!-- source: README.md @ 76c30289c74021b5fac84d04bad1d1dabcb8731b -->
 
 <p align="center">
   <picture>
@@ -86,7 +86,7 @@ Tacit collects no telemetry. Update checks send no device information, though th
 
 | Directory | Contents |
 | --- | --- |
-| [`collector/`](collector/) | Mac app in Swift and SwiftUI |
+| [`collector/`](collector/) | Mac app with a native NSH interface and Swift services |
 | [`windows/`](windows/) | Windows app with a native NSH interface, Rust and Tauri 2 |
 | [`android/`](android/README.md) | Android app in Kotlin and Jetpack Compose |
 | [`hub/`](hub/README.md) | Bun service for encrypted storage, summaries and MCP |
@@ -94,7 +94,7 @@ Tacit collects no telemetry. Update checks send no device information, though th
 | [`site/`](site/README.md) | The [website](https://tacit.jinso.top/en/) and bilingual documentation |
 | `packages/`, `plugins/`, `schema/` | Shared record types, built-in sources and cross-platform fixtures |
 
-On an Apple silicon Mac, install [Bun](https://bun.sh) and the Xcode command-line tools first. The installer replaces the local app and restarts its services.
+On an Apple silicon Mac, install [Bun](https://bun.sh), [Rust](https://rustup.rs/), and the Xcode command-line tools first. The installer replaces the local app and restarts its services.
 
 ```sh
 git clone https://github.com/JinSooo/tacit.git

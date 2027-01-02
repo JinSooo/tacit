@@ -98,18 +98,41 @@ import UniformTypeIdentifiers
         }
         await batch.prepare()
         let appearance = try #require(NSAppearance(named: language == .zh ? .aqua : .darkAqua))
-        let host = NSHostingView(rootView: MediaImportSheet(batch: batch).environment(store)
-          .background(Palette.paper).environment(\.colorScheme, language == .zh ? .light : .dark))
-        host.appearance = appearance
-        let size = host.fittingSize
-        #expect(abs(size.width - 520) < 1 && size.height > 300 && size.height < 610)
-        host.frame = CGRect(origin: .zero, size: size)
-        let window = NSWindow(contentRect: host.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+        store.mediaImport = batch
+        let reader = MacReader(store: store)
+        var mounted = Set<String>()
+        var ready = false
+        let ui = NSHSurface(params: ["mac": true, "preferences": reader.preferences,
+          "appearance": language == .zh ? "light" : "dark"], control: { props in
+            if let id = props["id"] as? String { mounted.insert(id) }
+            return reader.control(props)
+          }, handler: { name, _ in
+            switch name {
+            case "get_status": return reader.status()
+            case "settings_local": return ["language": language.rawValue]
+            case "reader_state": ready = true
+            default: break
+            }
+            return nil
+          })
+        let host = try #require(ui.view)
+        let window = NSWindow(contentRect: CGRect(origin: .zero, size: ViewerWindow.minimumContentSize),
+          styleMask: [.borderless], backing: .buffered, defer: false)
         window.appearance = appearance
         window.contentView = host
-        defer { window.contentView = nil }
-        host.layoutSubtreeIfNeeded()
-        #expect(!window.isVisible && batch.canSubmit && host.fittingSize.width == size.width)
+        defer { ui.stop(); window.contentView = nil; store.mediaImport = nil }
+        for _ in 0..<100 where !ready { try await Task.sleep(for: .milliseconds(15)) }
+        let state = batch.presentation
+        #expect(ready && (state["required"] as? Bool) == (language == .en))
+        let bytes = try JSONSerialization.data(withJSONObject: state)
+        #expect(!String(decoding: bytes, as: UTF8.self).contains(dir.lastPathComponent))
+        ui.send("mac-media", state)
+        for _ in 0..<120 where mounted.count < batch.entries.count {
+          host.layoutSubtreeIfNeeded()
+          try await Task.sleep(for: .milliseconds(15))
+        }
+        #expect(!window.isVisible && batch.canSubmit)
+        #expect(mounted == Set(batch.entries.map { $0.id.uuidString }))
         guard let output = ProcessInfo.processInfo.environment["TACIT_MEDIA_FRAMES"] else { return }
         try await Task.sleep(for: .milliseconds(250))
         host.layoutSubtreeIfNeeded()

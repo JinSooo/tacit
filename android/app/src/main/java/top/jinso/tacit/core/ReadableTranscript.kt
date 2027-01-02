@@ -113,34 +113,52 @@ internal fun TranscriptLine.isReadableSpeech(): Boolean {
     return compact.isNotEmpty() && !filler.matches(compact)
 }
 
-internal fun transcriptSeparator(previous: String, next: String): String {
-    val left = previous.codePoints().toArray().lastOrNull(Character::isLetterOrDigit)
-    val right = next.codePoints().toArray().firstOrNull(Character::isLetterOrDigit)
-    val cjk = left != null && right != null &&
-        cjkEdge.matches(String(Character.toChars(left))) && cjkEdge.matches(String(Character.toChars(right)))
-    return when {
-        cjk && previous.last() in "。！？、，；：!?….,;:" -> ""
-        cjk -> "，"
-        else -> " "
+private fun CharSequence.cjkAtEdge(fromEnd: Boolean): Boolean {
+    var i = if (fromEnd) length else 0
+    while (if (fromEnd) i > 0 else i < length) {
+        val code = if (fromEnd) Character.codePointBefore(this, i) else Character.codePointAt(this, i)
+        if (Character.isLetterOrDigit(code)) return cjkEdge.matches(String(Character.toChars(code)))
+        i += if (fromEnd) -Character.charCount(code) else Character.charCount(code)
     }
+    return false
+}
+
+internal fun transcriptSeparator(previous: CharSequence, next: String): String {
+    if (!previous.cjkAtEdge(fromEnd = true) || !next.cjkAtEdge(fromEnd = false)) return " "
+    return if (previous.last() in "。！？、，；：!?….,;:") "" else "，"
 }
 
 internal fun readableTranscriptTurns(body: String, relisten: Map<Int, String?> = emptyMap()): List<TranscriptTurn> {
     val turns = mutableListOf<TranscriptTurn>()
+    var first: TranscriptLine? = null
+    var start = 0
+    var words: StringBuilder? = null
+    var indices: MutableList<Int>? = null
+    fun finish() {
+        val line = first ?: return
+        turns += TranscriptTurn(words?.let { line.copy(text = it.toString()) } ?: line, indices ?: listOf(start))
+        words = null
+        indices = null
+    }
     for ((index, raw) in body.splitToSequence('\n').withIndex()) {
         val original = transcriptLine(raw)
         val line = if (index in relisten) original.copy(text = relisten[index] ?: continue) else {
             if (!original.isReadableSpeech()) continue
             original
         }
-        val previous = turns.lastOrNull()
-        if (line.speaker.isNotEmpty() && previous?.line?.speaker == line.speaker) {
-            val words = previous.line.text
-            turns[turns.lastIndex] = TranscriptTurn(
-                previous.line.copy(text = words + transcriptSeparator(words, line.text) + line.text),
-                previous.sourceLines + index,
-            )
-        } else turns += TranscriptTurn(line, listOf(index))
+        val previous = first
+        if (line.speaker.isNotEmpty() && previous?.speaker == line.speaker) {
+            // Build a long monologue once. A single line needs no buffers.
+            val text = words ?: StringBuilder(previous.text).also { words = it }
+            val sources = indices ?: mutableListOf(start).also { indices = it }
+            text.append(transcriptSeparator(text, line.text)).append(line.text)
+            sources.add(index)
+        } else {
+            finish()
+            first = line
+            start = index
+        }
     }
+    finish()
     return turns
 }

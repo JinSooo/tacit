@@ -21,23 +21,25 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.shape.RoundedCornerShape
 import top.jinso.tacit.R
+import top.jinso.tacit.ui.MobileLayout
 import top.jinso.tacit.ui.tacitColors
 import top.jinso.tacit.ui.uiStrings
 
 @Composable
 internal fun searchFieldHeight() = with(LocalDensity.current) {
-    maxOf(48.dp, MaterialTheme.typography.bodyLarge.lineHeight.toDp() + 16.dp)
+    maxOf(MobileLayout.control.dp, MaterialTheme.typography.bodyLarge.lineHeight.toDp() + 16.dp)
 }
 
 @Composable
 internal fun SearchField(
     query: String, onChange: (String) -> Unit, placeholder: String, onSearch: () -> Unit,
-    modifier: Modifier = Modifier, autoCorrect: Boolean? = null,
+    modifier: Modifier = Modifier, autoCorrect: Boolean? = null, showLens: Boolean = true,
 ) {
     val strings = uiStrings()
     val style = MaterialTheme.typography.bodyLarge
-    val shape = MaterialTheme.shapes.medium
+    val shape = RoundedCornerShape(MobileLayout.fieldRadius.dp)
     val height = searchFieldHeight()
     var focused by remember { mutableStateOf(false) }
     BasicTextField(
@@ -53,7 +55,8 @@ internal fun SearchField(
             BoxWithConstraints {
                 val hint = MaterialTheme.typography.bodySmall.copy(lineBreak = LineBreak.Heading)
                 val measure = rememberTextMeasurer()
-                val room = with(LocalDensity.current) { (maxWidth - 12.dp - 20.dp - 8.dp - 12.dp).roundToPx().coerceAtLeast(0) }
+                val leading = if (showLens) 28.dp else 0.dp
+                val room = with(LocalDensity.current) { (maxWidth - 12.dp - leading - 12.dp).roundToPx().coerceAtLeast(0) }
                 val compact = query.isEmpty() && measure.measure(placeholder, style, softWrap = false).size.width > room
                 // Keep the caret and back button in place when a large-type hint would make the field taller.
                 val below = compact && measure.measure(placeholder, hint, constraints = Constraints(maxWidth = room))
@@ -61,20 +64,22 @@ internal fun SearchField(
                 Column {
                     Row(
                         Modifier.fillMaxWidth().heightIn(min = height)
-                            .background(tacitColors.fill, shape)
-                            .then(if (focused) Modifier.border(1.dp, tacitColors.accent.copy(alpha = .76f), shape) else Modifier)
+                            .background(tacitColors.raised, shape)
+                            .border(1.dp, if (focused) tacitColors.accent.copy(alpha = .76f) else tacitColors.faint.copy(alpha = .40f), shape)
                             .padding(start = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Icon(PhIcons.Search, null, Modifier.size(20.dp), tint = if (focused) tacitColors.accent else tacitColors.muted)
-                        Box(Modifier.weight(1f).padding(start = 8.dp, end = if (query.isEmpty()) 12.dp else 0.dp),
+                        if (showLens) Icon(PhIcons.Search, null, Modifier.size(20.dp), tint = if (focused) tacitColors.accent else tacitColors.muted)
+                        Box(Modifier.weight(1f).padding(start = if (showLens) 8.dp else 0.dp, end = if (query.isEmpty()) 12.dp else 0.dp),
                             contentAlignment = Alignment.CenterStart) {
                             if (query.isEmpty() && !below) Text(placeholder, Modifier.clearAndSetSemantics {},
                                 color = tacitColors.muted, style = if (compact) hint else style)
                             field()
                         }
                         if (query.isNotEmpty()) IconButton(onClick = { onChange("") }) {
-                            Icon(PhIcons.Close, strings.text(R.string.clear_search), Modifier.size(18.dp), tint = tacitColors.muted)
+                            Icon(PhIcons.Close, strings.text(R.string.clear_search),
+                                Modifier.size(17.dp).background(tacitColors.muted, androidx.compose.foundation.shape.CircleShape)
+                                    .padding(2.dp), tint = tacitColors.raised)
                         }
                     }
                     if (below) Text(placeholder, Modifier.padding(top = 8.dp).clearAndSetSemantics {},

@@ -51,6 +51,7 @@ export function activeSeconds(records: RecordSummary[]) {
 
 export function chartSource(source: string, lang: Lang, extensions?: ExtensionSource[]) {
   switch (source) {
+    case "manual.media": return lang === "zh" ? "导入资料" : "Imported media";
     case "mac.audio":
     case "windows.audio": return lang === "zh" ? "对话" : "Conversation";
     case "mac.screen":
@@ -118,7 +119,7 @@ export function recordTitle(record: RecordSummary, lang: Lang, appShown = false)
 const listSeparator = (lang: Lang) => lang === "zh" ? "、" : ", ";
 const andOthers = (lang: Lang) => lang === "zh" ? " 等" : " and others";
 const topic = (record: RecordSummary, lang: Lang) => chatName(record)
-  ?? (["manual.note", "manual.agent"].includes(record.source) ? recordTitle(record, lang, true) : undefined);
+  ?? (["manual.note", "manual.agent", "manual.media"].includes(record.source) ? recordTitle(record, lang, true) : undefined);
 
 export function windowsIn(block: Block, lang: Lang, limit = 3) {
   const names = block.records.filter(record => !audio(record) && topic(record, lang) === undefined && record.title.trim())

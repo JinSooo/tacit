@@ -5,6 +5,12 @@ import SwiftUI
 extension IncrementalBackup {
   struct Estimate: Decodable, Sendable {
     let estimatedBytes: Int64
+
+    func warning(storage: Int64?, upload: Int64?) -> Space.Warning? {
+      if let storage, estimatedBytes >= storage * 9 / 10 { return .storage }
+      if let upload, estimatedBytes >= upload * 9 / 10 { return .upload }
+      return nil
+    }
   }
 
   struct Space: Decodable, Sendable {
@@ -33,6 +39,21 @@ extension IncrementalBackup {
     let removedPoints: Int
     let removedBytes: Int64
     let incomplete: Bool
+
+    var message: String {
+      let warning = L10n.text(zh: "清理未完成，请重新检查备份空间。", en: "Cleanup was interrupted. Check backup space again.")
+      // A lost response leaves the outcome unknown. Only report confirmed removals.
+      if incomplete && removedPoints == 0 && removedBytes == 0 { return warning }
+      let bytes = IncrementalBackup.byteCount(removedBytes)
+      let report: String
+      if removedPoints > 0 {
+        let count = IncrementalBackup.pointCount(removedPoints)
+        report = L10n.text(zh: "已删除 \(count)，共清理 \(bytes) 的备份文件。", en: "Removed \(count) (\(bytes) of files deleted).")
+      } else {
+        report = L10n.text(zh: "已清理 \(bytes) 的剩余文件。", en: "Removed \(bytes) of leftover files.")
+      }
+      return incomplete ? report + L10n.text(zh: "", en: " ") + warning : report
+    }
   }
 
   static func estimate(config: Config) async throws -> Estimate {
@@ -168,11 +189,7 @@ struct BackupEstimateRows: View {
       if storageBytes != nil || monthlyUploadBytes != nil {
         SettingsMessage(text: IncrementalBackup.estimateScopeNote, warning: false).font(.system(size: TextSize.caption))
       }
-      if let storageBytes, estimate.estimatedBytes >= storageBytes * 9 / 10 {
-        warning(.storage)
-      } else if let monthlyUploadBytes, estimate.estimatedBytes >= monthlyUploadBytes * 9 / 10 {
-        warning(.upload)
-      }
+      if let limit = estimate.warning(storage: storageBytes, upload: monthlyUploadBytes) { warning(limit) }
     }
     if let failure { SettingsMessage(text: failure) }
   }
@@ -271,11 +288,15 @@ struct BackupSpaceRows: View {
 }
 
 private func warning(_ warning: IncrementalBackup.Space.Warning) -> some View {
+  SettingsMessage(text: backupSpaceWarning(warning)).font(.system(size: TextSize.caption))
+}
+
+func backupSpaceWarning(_ warning: IncrementalBackup.Space.Warning) -> String {
   let text: String
   switch warning {
   case .storage: text = L10n.text(zh: "备份可能接近或超过免费存储容量。", en: "The backup may approach or exceed the free storage limit.")
   case .upload: text = L10n.text(zh: "备份可能接近或超过免费月上传额度。", en: "The backup may approach or exceed the free monthly upload allowance.")
   case .disk: text = L10n.text(zh: "备份位置的磁盘空间可能不足。", en: "The backup destination may run low on disk space.")
   }
-  return SettingsMessage(text: text).font(.system(size: TextSize.caption))
+  return text
 }

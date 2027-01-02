@@ -12,6 +12,7 @@ import top.jinso.tacit.data.ConversationSummary
 /** Only a local anchor survives process death. Never save records, queries or draft edits. */
 class ReadingModel(private val saved: SavedStateHandle = SavedStateHandle()) : ViewModel() {
     private var pendingAnchor = saved.get<String>("conversationAnchor")
+    internal val restoringRecordId get() = pendingAnchor?.substringAfter(':')
 
     internal fun restoreConversation(rows: List<AudioConversationRow>, hidden: Set<String>) {
         val anchor = pendingAnchor ?: return
@@ -93,6 +94,7 @@ internal data class RecordedConversations(
     val hasRecordedSpeech: Boolean, val localRootIds: Set<String>, val activityDescriptions: Map<String, String>,
     val oldestUnprocessedCapture: Long? = null,
     val conversationDeletePending: Boolean = false,
+    val window: RecordingWindow? = null,
 ) {
     /** Withdraws the last displayed rows even if cleanup temporarily prevents a fresh read. */
     fun withoutActivityRecords(ids: Set<String>, removedRoots: Set<String> = ids): RecordedConversations {

@@ -5,7 +5,7 @@ import type { Lang } from "./i18n";
 export type RecordingPauseAction = "hour" | "tomorrow" | "resume" | "retry_save";
 
 export type LanguagePreference = "auto" | Lang;
-export interface LocalSettings { version: string; port: number; language: LanguagePreference; updaterConfigured?: boolean }
+export interface LocalSettings { loginInstalled?: boolean; loginMixed?: boolean; version: string; port: number; language: LanguagePreference; updaterConfigured?: boolean }
 export type UpdateCheck = { status: "not_configured" | "current" | "available" | "unreachable"; version?: string };
 
 export const tiers = ["minute", "hour", "day"] as const;

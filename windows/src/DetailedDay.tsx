@@ -1,3 +1,4 @@
+import { movedReader } from "./session";
 import {
   batch,
   cleanup,
@@ -33,7 +34,7 @@ import { day, dayDevice, focus, lang, overlays, push, revision, route, t } from 
 import { DayHeading } from "./timeline/Calendar";
 import { dayRange } from "./timeline/RecordingRecovery";
 import { matchesDevice } from "./timeline/rows";
-import { Button, Choose, Copy, Failure, Hint, Label, Loading, Prose, Row, Space, Stack, Tool } from "./ui/Controls";
+import { Button, Choose, Copy, Failure, Hint, Label, Loading, ReadingLead, Row, Space, Stack, Tool } from "./ui/Controls";
 import { compactHeight, pageInset, pageTop } from "./ui/layout";
 import { readingSize } from "./ui/readingSize";
 import { read } from "./useResource";
@@ -341,9 +342,7 @@ export function DetailedDay(p: Props) {
           <Stack gap={6}>
             <Row>
               <View style={{ flex: 1 }}>
-                <Prose size={18} serif id="overview">
-                  {p.overview}
-                </Prose>
+                <ReadingLead text={p.overview} id="overview" />
               </View>
               <Copy iconOnly value={p.overview} />
             </Row>
@@ -435,6 +434,7 @@ export function DetailedDay(p: Props) {
             estimatedItemSize={76}
             onScroll={(e) => {
               state.offset = e.offset.y;
+              movedReader();
             }}
             style={{ flex: 1 }}
             testID="day-blocks"

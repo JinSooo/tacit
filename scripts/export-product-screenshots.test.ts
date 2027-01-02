@@ -25,7 +25,7 @@ test.skipIf(process.platform === "win32")("a failed or interrupted screenshot su
       await Bun.write(process.argv[3], process.argv[5]);
       setInterval(() => {}, 1000);
     `);
-    writeFileSync(join(dir, "swift"), `#!/bin/sh
+    writeFileSync(join(dir, "collector", "swift.sh"), `#!/bin/sh
 set -eu
 if [ "$1" = build ]; then exit 0; fi
 lang="$TACIT_DOCS_SHOTS_LANGUAGE"

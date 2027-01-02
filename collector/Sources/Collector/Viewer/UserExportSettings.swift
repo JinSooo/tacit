@@ -88,7 +88,7 @@ struct UserExportSettingsRow: View {
   }
 }
 
-private enum UserExportCommand {
+enum UserExportCommand {
   enum ExportOutcome: Sendable { case success(URL), changed, exists, failed }
   enum ImportOutcome: Sendable { case imported(Int, Int, Int), invalid, failed }
   struct ExportReceipt: Decodable { let path: String }

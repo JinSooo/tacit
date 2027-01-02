@@ -180,6 +180,7 @@ function sourceInfo(source: string, lang: Lang): { label: string; kind: Kind } {
   if (isWeChatSource(source)) return { label: zh ? "微信" : "WeChat", kind: "chat" };
   if (source === "mac.shell") return { label: zh ? "终端" : "Terminal", kind: "terminal" };
   if (source === "manual.note") return { label: zh ? "补写" : "Note", kind: "note" };
+  if (source === "manual.media") return { label: zh ? "导入资料" : "Imported media", kind: "note" };
   if (source === "manual.agent") return { label: zh ? "AI 补写" : "AI note", kind: "note" };
   if (source === "manual.correction") return { label: zh ? "修正" : "Correction", kind: "correction" };
   return { label: zh ? "原始记录" : "Record", kind: "record" };

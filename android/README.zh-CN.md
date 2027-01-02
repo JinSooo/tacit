@@ -1,4 +1,4 @@
-<!-- source: android/README.md @ 9a50055868a6db59ac2e8e39544155909ebb59ad -->
+<!-- source: android/README.md @ 62f45cd99648cddd87459dc623b9d0e472a39701 -->
 
 [English](README.md) | 简体中文
 
@@ -40,6 +40,8 @@ Tacit 会尝试用 FLAC 无损压缩新录音，再加密保存。充电时，�
 ## 构建与验证
 
 Android SDK 35、NDK 28.2.13676358、CMake 3.22.1、Git、JDK 17、已缓存的 Gradle 依赖，以及 `app/libs/` 下的两份 sherpa-onnx AAR。应用打包 arm64-v8a 的 QNN 兼容 AAR。CPU AAR 是生成它时使用的上游依赖。首次构建原生库会拉取固定版本的 qwen-asr 和 libFLAC 源码。CMake 会核对 libFLAC 压缩包的 SHA-256。只有在应用里主动选择后才下载相应权重。
+
+还需要 Bun 和 Rust 1.97 或更高版本。运行 `rustup target add aarch64-linux-android`。Gradle 按 `native/nsh-mobile/Cargo.lock` 编译移动端 NSH 运行时，把共用阅读界面编译成字节码随应用打包。首次构建需要下载锁定的 Cargo 包和固定版本的 NSH 编译器。离线构建前请先缓存两者，Gradle 离线参数仅控制 Gradle 依赖解析。单独检查阅读界面可在仓库根目录运行 `bun scripts/mobile-ui.ts check`。
 
 ```sh
 export JAVA_HOME=/opt/homebrew/opt/openjdk@17

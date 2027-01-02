@@ -5,7 +5,7 @@ import { formatDateTime } from "../dates";
 import { activityKey, groupTimelineDays } from "../localTimeline";
 import { canManage, canQuote, collapsed, lang, projectPosition, ready, push, revision, t } from "../session";
 import { searchSourceName } from "../sources";
-import { Button, Failure, Group, Hint, Label, Loading, More, Page, Prose, Setting, Stack } from "../ui/Controls";
+import { Button, Failure, Group, Hint, Label, Loading, More, ToolbarGroup, Page, Prose, ReadingLead, Setting, Stack } from "../ui/Controls";
 import { read } from "../useResource";
 import { projectMenu } from "./ProjectActions";
 import { ProjectTask } from "./ProjectTask";
@@ -67,7 +67,7 @@ export function ProjectPage(p: { id: string; projects: Project[] }) {
   });
   usePageTools({
     trailing: () =>
-      canManage() && data() ? <More id="project-menu" items={() => projectMenu(data()!, p.projects)} /> : null,
+      canManage() && data() ? <ToolbarGroup><More id="project-menu" items={() => projectMenu(data()!, p.projects)} /></ToolbarGroup> : null,
   });
   return (
     <Page id={"project-" + p.id} gap={compactHeight() ? 24 : 32}>
@@ -79,9 +79,7 @@ export function ProjectPage(p: { id: string; projects: Project[] }) {
             </Prose>
           ) : null}
           {data()?.brief ? (
-            <Prose size={18} serif>
-              {data()?.brief}
-            </Prose>
+            <ReadingLead text={data()!.brief!} />
           ) : null}
         </View>
       ) : null}
@@ -104,7 +102,7 @@ export function ProjectPage(p: { id: string; projects: Project[] }) {
       ) : (
         <>
           <Stack gap={8}>
-            <Label bold size={scaled(13)} tone="muted">
+            <Label bold size={scaled(12)} tone="muted">
               {l.inProgress}
             </Label>
             <Failure error={tasks.error()} retry={tasks.reload} />
@@ -143,13 +141,13 @@ export function ProjectPage(p: { id: string; projects: Project[] }) {
               )}
             </Each>
             {list().some((row) => row.status === "active") ? (
-              <Label size={scaled(13)} tone="muted">
+              <Label size={scaled(12)} tone="muted">
                 {l.aiContext}
               </Label>
             ) : null}
           </Stack>
           <Stack gap={8}>
-            <Label bold size={scaled(13)} tone="muted">
+            <Label bold size={scaled(12)} tone="muted">
               {l.recentProgress}
             </Label>
             <Failure error={progress.error()} retry={progress.reload} />

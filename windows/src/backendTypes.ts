@@ -345,6 +345,9 @@ export interface AudioRun {
 }
 
 export interface MicrophoneChoices {
+  choices?: { value: string; title: string; disabled: boolean }[];
+  messages?: { text: string; warning: boolean }[];
+  device?: string;
   setting: string;
   devices: { id: string; name: string; bluetooth: boolean; built_in: boolean }[];
   listed: boolean;
@@ -480,7 +483,28 @@ export interface ExtensionSource extends SourceRun {
   enabled: boolean;
 }
 
+export interface MacSourceState {
+  title: string;
+  enabled: boolean;
+  running: boolean;
+  summary: string;
+  attention: boolean;
+  ran: boolean;
+  canRun: boolean;
+  note?: string;
+  result?: string;
+  permission?: string;
+  time?: string;
+}
+
 export interface StatusSnapshot {
+  macSources?: Record<string, MacSourceState>;
+  macWeChatNote?: string;
+  maintenance?: Record<string, { running: boolean; text: string }>;
+  capture?: {
+    title: string; detail?: string; recording: boolean; settled: boolean;
+    listening: boolean; attention: boolean; needsScreenAccess: boolean;
+  };
   initialHistoryChoice?: boolean;
   firstSpeechModelDownload?: boolean;
   newAppearanceDefault?: boolean;
@@ -500,7 +524,7 @@ export interface StatusSnapshot {
   deliveryProblem?: string | null;
   audio: AudioRun;
   wechat: WeChatRun;
-  extensionSources?: { available: boolean; items: ExtensionSource[] };
+  extensionSources?: { available: boolean; items: ExtensionSource[]; canDelete?: boolean };
 }
 export interface DecisionHistoryOriginalPage {
   id: string;

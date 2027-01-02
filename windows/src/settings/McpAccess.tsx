@@ -375,7 +375,7 @@ export function McpAccess() {
               )}
             </Each>
           </Group>
-          <Group title={t("本机", "This computer")} rows>
+          <Group title={t("本机", "This computer")} rows separated>
             {local() ? (
               <Setting title={local()!}>
                 <Copy id="mcp-copy-local" value={local()!} />
@@ -396,6 +396,7 @@ export function McpAccess() {
           <Group
             title={t("其他设备", "Other devices")}
             rows
+            separated
             help={
               <Help
                 title={t("通过私网连接", "Connect over a private network")}

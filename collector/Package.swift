@@ -10,12 +10,23 @@ let sparkle = root + "/vendor/Sparkle-2.10.1"
 // CollectorCore：不依赖系统权限的纯逻辑（记录、切分、策略），可单测。
 // Collector：菜单栏应用，负责辅助功能读取、OCR、剪贴板、插件调度和发送。
 let v5: [SwiftSetting] = [.swiftLanguageMode(.v5)]
+let macUI = root + "/.build/nsh"
+let macUILink: [LinkerSetting] = [
+  .linkedLibrary("tacit_mac_ui"),
+  .unsafeFlags(["-L", macUI + "/debug"], .when(configuration: .debug)),
+  .unsafeFlags(["-L", macUI + "/release"], .when(configuration: .release)),
+]
+let macUITestLink: [LinkerSetting] = macUILink + [
+  .unsafeFlags(["-Xlinker", "-rpath", "-Xlinker", macUI + "/debug"], .when(configuration: .debug)),
+  .unsafeFlags(["-Xlinker", "-rpath", "-Xlinker", macUI + "/release"], .when(configuration: .release)),
+]
 let package = Package(
   name: "Collector",
   platforms: [.macOS(.v14)],
   products: [.library(name: "AudioStore", targets: ["AudioStore"])],
   targets: [
     .systemLibrary(name: "CSherpa"),
+    .systemLibrary(name: "CTacitNSH"),
     .target(name: "AudioStore", dependencies: ["CollectorCore"], swiftSettings: v5),
     .target(name: "CollectorCore", swiftSettings: v5),
     .target(name: "AudioAnalysis", dependencies: ["AudioStore", "CollectorCore", "CSherpa"],
@@ -28,11 +39,11 @@ let package = Package(
     // 测试直接运行构建产物，不在 app 包内；只有测试使用本地 vendor 的 rpath。
     .testTarget(name: "AudioWorkerTests", dependencies: ["ra-audio-worker", "AudioAnalysis", "AudioShadow", "AudioStore", "CollectorCore"], swiftSettings: v5,
       linkerSettings: [.unsafeFlags(["-L", lib, "-Xlinker", "-rpath", "-Xlinker", lib])]),
-    .executableTarget(name: "Collector", dependencies: ["CollectorCore", "AudioStore", "AudioAnalysis", "CSherpa"],
+    .executableTarget(name: "Collector", dependencies: ["CollectorCore", "AudioStore", "AudioAnalysis", "CSherpa", "CTacitNSH"],
       swiftSettings: v5 + [.unsafeFlags(["-F", sparkle])],
-      linkerSettings: [.unsafeFlags(["-L", lib, "-F", sparkle, "-framework", "Sparkle", "-Xlinker", "-rpath", "-Xlinker", "@executable_path/../Frameworks"])]),
+      linkerSettings: macUILink + [.unsafeFlags(["-L", lib, "-F", sparkle, "-framework", "Sparkle", "-Xlinker", "-rpath", "-Xlinker", "@executable_path/../Frameworks"])]),
     .testTarget(name: "CollectorTests", dependencies: ["Collector"], swiftSettings: v5 + [.unsafeFlags(["-F", sparkle])],
-      linkerSettings: [.unsafeFlags(["-L", lib, "-F", sparkle, "-Xlinker", "-rpath", "-Xlinker", lib, "-Xlinker", "-rpath", "-Xlinker", sparkle])]),
+      linkerSettings: macUITestLink + [.unsafeFlags(["-L", lib, "-F", sparkle, "-Xlinker", "-rpath", "-Xlinker", lib, "-Xlinker", "-rpath", "-Xlinker", sparkle])]),
     .testTarget(name: "AudioStoreTests", dependencies: ["AudioStore"], swiftSettings: v5),
     .testTarget(name: "CollectorCoreTests", dependencies: ["CollectorCore"], swiftSettings: v5),
   ]

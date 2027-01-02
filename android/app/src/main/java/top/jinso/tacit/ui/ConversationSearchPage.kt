@@ -1,6 +1,7 @@
 package top.jinso.tacit.ui
 
 import top.jinso.tacit.ui.components.PhIcons
+import top.jinso.tacit.ui.components.PageBar
 import top.jinso.tacit.ui.components.SearchField
 import top.jinso.tacit.ui.components.searchFieldHeight
 
@@ -9,7 +10,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
-import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -20,8 +20,8 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.text
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.buildAnnotatedString
@@ -40,6 +40,7 @@ import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import top.jinso.tacit.R
+import top.jinso.tacit.i18n.UiStrings
 import top.jinso.tacit.TacitApp
 import top.jinso.tacit.ask.AskEvidence
 import top.jinso.tacit.ask.AskReply
@@ -84,7 +85,7 @@ internal fun emptySearchText(reader: SyncDestination?, pendingHistory: String?, 
 // A historical day can arrive after all the original text, or vice versa.
 private data class TimelineSearchInput(val days: Map<LocalDate, LocalTimelineDay>, val revision: Long)
 
-internal class ConversationSearchState {
+internal class ConversationSearchState(val fromAsk: Boolean = false) {
     val list = LazyListState()
     var query by mutableStateOf("")
     var focusedOnce = false
@@ -288,7 +289,8 @@ internal fun ConversationSearchPage(
                             searchFailed = false
                             // Suspend between pages, holding neither the cache monitor nor the vault.
                             snapshotFlow {
-                                changed() || (state.list.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1) >= results.size - 8
+                                val lastBlock = state.list.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
+                                changed() || (lastBlock + 1) * READER_WINDOW - 1 >= results.size - 8
                             }.first { it }
                             !changed()
                         }
@@ -416,14 +418,19 @@ internal fun ConversationSearchPage(
         }, modifier = Modifier.focusRequester(focus), canAsk = canAsk,
             canSubmit = ask.job == null && validAskQuestion(phrase), onAsk = ::submitAsk,
             onBack = { keyboard?.hide(); onBack() }, onSearch = { keyboard?.hide() },
+            fromAsk = state.fromAsk, onComputer = viewer != null,
             placeholder = strings.text(
                 when {
+                    state.fromAsk -> R.string.ask_prompt
                     !media.isNullOrEmpty() -> if (hasShared) R.string.media_search_all else R.string.media_search_phone
-                    !hasShared -> R.string.search_phone_conversations
+                    !hasShared -> R.string.search_records
                     else -> R.string.search_phone_and_timeline
                 },
             ),
         )
+        if (state.fromAsk && !canAsk && !asking && phrase.isEmpty() && model?.isFailure != true) {
+            Caption(strings.text(R.string.ask_local_search), Modifier.padding(horizontal = MobileLayout.gutter.dp))
+        }
         if (asking) {
             AskPanel(ask.job != null, ask.reply, ask.error, canAsk, askScopeText(viewer, ask.scope), onCancel = ask::clear, onFollowUp = {
                 ask.reply = null
@@ -462,74 +469,101 @@ internal fun ConversationSearchPage(
             if (failed || visible?.revision != revision || connection == null || (hasShared && (!ready || shared == null))) return@Column
             EmptySearchResults(reader, pending, emptyAt == latest,
                 if (canAsk) askScopeText(viewer) else null, validAskQuestion(phrase), ::submitAsk)
-        } else LazyColumn(
-            state = state.list, contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 32.dp),
-        ) {
-            if (!failed && searchHistoryPending(reader, pending)) {
-                item(key = "history-coverage") {
-                    Text(strings.text(R.string.search_history_partial), Modifier.padding(top = 12.dp),
-                        style = MaterialTheme.typography.bodySmall, color = tacitColors.muted)
+        } else {
+            val partial = !failed && searchHistoryPending(reader, pending)
+            val blocks = remember(days, timelineHits, mediaHits, zone, partial) {
+                searchRows(days, timelineHits, mediaHits, zone, partial).chunked(READER_WINDOW)
+            }
+            val open: (ResultItem) -> Unit = { result ->
+                if (active && state.query.trim() == phrase) {
+                    keyboard?.hide()
+                    when (result) {
+                        ResultItem.Partial -> Unit
+                        is ResultItem.Media -> onMediaHit(result.hit.target)
+                        is ResultItem.Recording -> onHit(result.hit.conversation.records, result.hit.target)
+                        is ResultItem.Timeline -> {
+                            val hit = result.hit
+                            val original = hit.original
+                            if (original == null) onTimelineHit(hit.entryKey, hit.date, index?.rows?.takeIf { localRootIds == null })
+                            else if (reader != null) onOriginalHit(SearchOriginalSelection(reader, original.id, phrase))
+                        }
+                    }
                 }
             }
-            val phoneByDay = days.associate { it.date to it.hits }
-            val timelineByDay = timelineHits.groupBy(TimelineSearchHit::date)
-            val mediaByDay = mediaHits.groupBy { java.time.Instant.ofEpochMilli(it.item.batch.savedAt).atZone(zone).toLocalDate() }
-            val dates = (phoneByDay.keys + timelineByDay.keys + mediaByDay.keys).sortedDescending()
-            dates.forEach { date ->
-                item(key = "day-$date") {
-                    val start = date.atStartOfDay(zone).toInstant().toEpochMilli()
-                    Text(
-                        format.calendarDate(start, year = date.year != clock.today.year),
-                        Modifier.padding(top = 16.dp, bottom = 4.dp).semantics { heading() },
-                        style = MaterialTheme.typography.titleLarge, fontFamily = FontFamily.Serif,
-                    )
-                }
-                val rows = phoneByDay[date].orEmpty().map { it.conversation.start to it } +
-                    timelineByDay[date].orEmpty().map { it.start.toEpochMilli() to it } +
-                    mediaByDay[date].orEmpty().map { it.item.batch.savedAt to it }
-                items(rows.sortedByDescending { it.first }.map { it.second }, key = { hit ->
-                    when (hit) {
-                        is ConversationSearchHit -> "conversation-${hit.conversation.key}"
-                        is TimelineSearchHit -> hit.resultKey
-                        is MediaHit -> "media-${hit.item.batch.groupId}"
-                        else -> hit.hashCode()
+            // Use the same host list for pagination, restored scroll position
+            // and accessibility. The reader cannot send an open-record command.
+            LazyColumn(state = state.list, contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 32.dp)) {
+                items(blocks.size, key = { blocks[it].first().id }) { position ->
+                    val block = blocks[position]
+                    // Only pay for clocks, source names, snippets and spoken
+                    // labels when the native list actually requests this block.
+                    val rows = remember(block, format, strings, zone, clock.today) {
+                        block.map { it.row(format, strings, zone, clock.today) }
                     }
-                }) { hit ->
-                    when (hit) {
-                        is MediaHit -> {
-                            val item = hit.item
-                            val time = format.clock(item.batch.savedAt)
-                            val label = item.heading.takeUnless { it == hit.snippet.text }
-                            val accessibility = listOfNotNull(time, strings.text(item.kind.label),
-                                strings.text(R.string.private_record).takeIf { item.batch.private },
-                                hit.snippet.text, label).joinToString(", ")
-                            SearchResult(time, listOf(MEDIA_SOURCE), hit.snippet, label?.let(::AnnotatedString),
-                                accessibility, {
-                                    if (active && state.query.trim() == phrase) {
-                                        keyboard?.hide()
-                                        onMediaHit(hit.target)
-                                    }
-                                }, private = item.batch.private)
-                        }
-                        is ConversationSearchHit -> SearchConversationRow(hit) {
-                            // The conversation page reads the current text itself, so a tap never waits for a refresh.
-                            if (active && state.query.trim() == phrase) {
-                                keyboard?.hide()
-                                onHit(hit.conversation.records, hit.target)
-                            }
-                        }
-                        is TimelineSearchHit -> SearchTimelineRow(hit) {
-                            if (active && state.query.trim() == phrase) {
-                                keyboard?.hide()
-                                val original = hit.original
-                                if (original == null) onTimelineHit(hit.entryKey, hit.date, index?.rows?.takeIf { localRootIds == null })
-                                else if (reader != null) onOriginalHit(SearchOriginalSelection(reader, original.id, phrase))
+                    ReaderBlock(rows) { offset, height ->
+                        val item = block[offset]
+                        val row = rows[offset]
+                        key(item.id) {
+                            if (height != null) {
+                                val area = Modifier.fillMaxWidth().height(height)
+                                when (row.kind) {
+                                    "note" -> Spacer(area.semantics { text = AnnotatedString(row.text) })
+                                    else -> Spacer(area.clickable(role = Role.Button) { open(item) }
+                                        .semantics { contentDescription = row.label.orEmpty() })
+                                }
+                            } else when (row.kind) {
+                                "note" -> Caption(row.text, Modifier.padding(top = 12.dp))
+                                else -> SearchResult(row) { open(item) }
                             }
                         }
                     }
                 }
             }
         }
+    }
+}
+
+private sealed class ResultItem(val id: String, val time: Long = 0L) {
+    private fun otherYear(zone: ZoneId, today: LocalDate) =
+        java.time.Instant.ofEpochMilli(time).atZone(zone).year != today.year
+
+    data object Partial : ResultItem("history")
+    class Recording(val hit: ConversationSearchHit) : ResultItem("conversation-${hit.conversation.key}", hit.conversation.start)
+    class Timeline(val hit: TimelineSearchHit) : ResultItem(hit.resultKey, hit.start.toEpochMilli())
+    class Media(val hit: MediaHit) : ResultItem("media-${hit.item.batch.groupId}", hit.item.batch.savedAt)
+
+    fun row(format: UiFormat, strings: UiStrings, zone: ZoneId, today: LocalDate): ReaderRow = when (this) {
+        Partial -> ReaderRow("note", strings.text(R.string.search_history_partial))
+        is Recording -> hit.readerRow(format, strings, otherYear(zone, today))
+        is Timeline -> hit.readerRow(format, otherYear(zone, today))
+        is Media -> {
+            val clock = format.searchTime(time, otherYear(zone, today))
+            val item = hit.item
+            val byline = listOfNotNull(strings.text(item.kind.label),
+                strings.text(R.string.private_record).takeIf { item.batch.private }).joinToString(" · ")
+            val detail = item.heading.takeUnless { it == hit.snippet.text }
+            ReaderRow("match", hit.snippet.text, clock, detail = detail,
+                marks = listOf(hit.snippet.highlight), sources = listOf(MEDIA_SOURCE), byline = byline,
+                label = listOfNotNull(clock, byline, hit.snippet.text, detail).joinToString(", "))
+        }
+    }
+}
+
+private fun searchRows(
+    days: List<ConversationSearchDay>, timeline: List<TimelineSearchHit>, media: List<MediaHit>,
+    zone: ZoneId, partial: Boolean,
+): List<ResultItem> = buildList {
+    if (partial) add(ResultItem.Partial)
+    val phoneByDay = days.associate { it.date to it.hits }
+    val timelineByDay = timeline.groupBy(TimelineSearchHit::date)
+    val mediaByDay = media.groupBy { java.time.Instant.ofEpochMilli(it.item.batch.savedAt).atZone(zone).toLocalDate() }
+    for (date in (phoneByDay.keys + timelineByDay.keys + mediaByDay.keys).sortedDescending()) {
+        val rows = mutableListOf<ResultItem>()
+        phoneByDay[date].orEmpty().mapTo(rows, ResultItem::Recording)
+        timelineByDay[date].orEmpty().mapTo(rows, ResultItem::Timeline)
+        mediaByDay[date].orEmpty().mapTo(rows, ResultItem::Media)
+        rows.sortByDescending { it.time }
+        addAll(rows)
     }
 }
 
@@ -554,17 +588,23 @@ internal fun ConversationSearchInput(
     query: String, onChange: (String) -> Unit, modifier: Modifier = Modifier,
     canAsk: Boolean, canSubmit: Boolean, onAsk: () -> Unit, onBack: () -> Unit, onSearch: () -> Unit,
     placeholder: String = uiStrings().text(R.string.search_phone_conversations),
+    fromAsk: Boolean = false, onComputer: Boolean = false,
 ) {
     val strings = uiStrings()
     val height = searchFieldHeight()
+    PageBar(strings.text(if (fromAsk) R.string.ask_records else R.string.search), onBack)
+    val gutter = MobileLayout.gutter.dp
+    if (fromAsk) Row(Modifier.padding(start = gutter, end = gutter, top = 16.dp, bottom = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+        Icon(if (onComputer) PhIcons.Computer else PhIcons.Phone, null, Modifier.size(16.dp), tint = tacitColors.muted)
+        Caption(strings.text(if (onComputer) R.string.ask_desktop_scope else R.string.ask_mobile_scope))
+    }
     Row(
-        Modifier.fillMaxWidth().padding(start = 4.dp, end = if (canAsk && query.isNotBlank()) 8.dp else 20.dp, top = 8.dp, bottom = 8.dp),
+        Modifier.fillMaxWidth().padding(start = gutter, end = if (canAsk && query.isNotBlank()) 8.dp else gutter,
+            top = 8.dp, bottom = 16.dp),
         verticalAlignment = Alignment.Top,
     ) {
-        IconButton(onClick = onBack, modifier = Modifier.height(height)) {
-            Icon(PhIcons.Back, strings.text(R.string.back), tint = tacitColors.ink)
-        }
-        SearchField(query, onChange, placeholder, onSearch, Modifier.weight(1f).then(modifier))
+        SearchField(query, onChange, placeholder, onSearch, Modifier.weight(1f).then(modifier), showLens = !fromAsk)
         // Asking needs a question; until there is one the button is not there rather than grey.
         if (canAsk && query.isNotBlank()) Box(Modifier.heightIn(min = height), contentAlignment = Alignment.Center) {
             TextAction(strings.text(R.string.ask), onAsk, enabled = canSubmit, color = tacitColors.accent)
@@ -594,56 +634,49 @@ internal fun SearchExcerpt(snippet: ConversationSnippet) {
 }
 
 @Composable
-private fun SearchResult(
-    time: String, sources: List<String>, lead: ConversationSnippet, supporting: AnnotatedString?,
-    accessibility: String, onClick: () -> Unit, private: Boolean = false, count: String? = null,
-) {
+private fun SearchResult(row: ReaderRow, onClick: () -> Unit) {
+    val mark = tacitColors.searchMark
     Column(
         Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(role = Role.Button, onClick = onClick)
-            .clearAndSetSemantics { contentDescription = accessibility }.padding(vertical = 12.dp),
+            .clearAndSetSemantics { contentDescription = row.label.orEmpty() }.padding(vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        ActivityByline(time, sources = sources, private = private) { if (count != null) Caption(count) }
-        SearchExcerpt(lead)
-        if (!supporting.isNullOrBlank()) Text(supporting, style = MaterialTheme.typography.bodySmall,
-            color = tacitColors.muted, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        ActivityByline(row.time.orEmpty(), sources = row.sources) { if (row.byline != null) Caption(row.byline) }
+        SearchExcerpt(ConversationSnippet(row.text, row.marks.first()))
+        if (!row.detail.isNullOrBlank()) Text(buildAnnotatedString {
+            append(row.detail)
+            row.detailMarks.forEach { addStyle(mark, it.first, it.last + 1) }
+        }, style = MaterialTheme.typography.bodySmall, color = tacitColors.muted, maxLines = 2, overflow = TextOverflow.Ellipsis)
     }
 }
 
 /** Put the matched words first. A window title matching its own snippet only needs to appear once. */
-@Composable
-private fun SearchTimelineRow(hit: TimelineSearchHit, onClick: () -> Unit) {
-    val format = uiFormat()
-    val snippet = hit.snippet?.takeUnless { hit.titleMatch != null && it.text.trim('…') in hit.title }
-    val lead = snippet ?: ConversationSnippet(hit.title, requireNotNull(hit.titleMatch))
-    val mark = tacitColors.searchMark
+private fun TimelineSearchHit.readerRow(format: UiFormat, year: Boolean): ReaderRow {
+    val excerpt = snippet?.takeUnless { titleMatch != null && it.text.trim('…') in title }
+    val lead = excerpt ?: ConversationSnippet(title, requireNotNull(titleMatch))
     val under = when {
-        hit.segment == null && hit.original?.bodyRange == null -> null
-        snippet != null -> buildAnnotatedString {
-            append(hit.title)
-            hit.titleMatch?.let { addStyle(mark, it.first, it.last + 1) }
-        }
-        else -> AnnotatedString(hit.description)
+        segment == null && original?.bodyRange == null -> null
+        excerpt != null -> title
+        else -> description
     }
-    val time = format.clock(hit.start.toEpochMilli())
-    val sources = hit.original?.let { listOf(it.source) } ?: hit.segment?.item?.sources.orEmpty()
-    val accessibility = (listOf(time) + sources.distinct().map(format::sourceName) + listOfNotNull(lead.text, under?.text))
+    val time = format.searchTime(start.toEpochMilli(), year)
+    val sources = (original?.let { listOf(it.source) } ?: segment?.item?.sources.orEmpty()).distinct()
+    val names = sources.map(format::sourceName)
+    val label = (listOf(time) + names + listOfNotNull(lead.text, under))
         .filter(String::isNotBlank).distinct().joinToString(", ")
-    SearchResult(time, sources, lead, under, accessibility, onClick)
+    return ReaderRow("match", lead.text, time, detail = under, marks = listOf(lead.highlight),
+        detailMarks = if (excerpt != null && under != null) listOfNotNull(titleMatch) else emptyList(),
+        sources = sources, byline = names.singleOrNull(), label = label)
 }
 
-@Composable
-private fun SearchConversationRow(hit: ConversationSearchHit, onClick: () -> Unit) {
-    val strings = uiStrings()
-    val format = uiFormat()
-    val title = hit.title.ifBlank { format.conversationTitle(hit.conversation.private) }
-    val start = hit.conversation.start
-    val count = hit.count.takeIf { it > 1 }?.let { strings.quantity(R.plurals.search_match_count, it, countLabel(it)) }
-    val distinctTitle = title.takeUnless { it == hit.snippet.text }
-    val accessibility = listOfNotNull(
-        format.dateAndClock(start, year = true), format.sourceName(Sources.AUDIO),
-        strings.text(R.string.private_record).takeIf { hit.conversation.private }, count, hit.snippet.text, distinctTitle,
-    ).joinToString(", ")
-    SearchResult(format.clock(start), listOf(Sources.AUDIO), hit.snippet, distinctTitle?.let(::AnnotatedString), accessibility, onClick,
-        private = hit.conversation.private, count = count)
+private fun ConversationSearchHit.readerRow(format: UiFormat, strings: UiStrings, year: Boolean): ReaderRow {
+    val detail = title.ifBlank { format.conversationTitle(conversation.private) }.takeUnless { it == snippet.text }
+    val metadata = listOfNotNull(format.sourceName(Sources.AUDIO),
+        strings.text(R.string.private_record).takeIf { conversation.private },
+        count.takeIf { it > 1 }?.let { strings.quantity(R.plurals.search_match_count, it, countLabel(it)) })
+    val label = (listOf(format.dateAndClock(conversation.start, year = true)) + metadata + listOfNotNull(snippet.text, detail))
+        .joinToString(", ")
+    return ReaderRow("match", snippet.text, format.searchTime(conversation.start, year, conversation.end), detail = detail,
+        marks = listOf(snippet.highlight), sources = listOf(Sources.AUDIO), byline = metadata.joinToString(" · "),
+        label = label)
 }

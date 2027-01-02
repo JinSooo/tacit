@@ -1,5 +1,6 @@
 import { computed, signal, View, type InputRef } from "nsh";
 import { api } from "../api";
+import { onMac } from "../bridge";
 import { ready, status, t as l } from "../session";
 import { Button, Choose, Field, Group, Hint, Row, Setting } from "../ui/Controls";
 import { action, read } from "../useResource";
@@ -13,7 +14,7 @@ export function ExclusionSettings() {
   const active = () => (resource.error() ? null : resource.value()?.active);
   const device = () => status()?.sourceDevice;
   const history = read(() => api.recentScreenApps(device()!), {
-    enabled: () => ready() && !!device(),
+    enabled: () => !onMac() && ready() && !!device(),
     key: () => device() ?? "",
   });
   const apps = computed(() =>
@@ -30,7 +31,10 @@ export function ExclusionSettings() {
 
   async function save(kind: ExclusionKind, value: string, excluded: boolean) {
     if (!active()) return;
-    await api.setScreenExclusion(kind, value, excluded);
+    const since = onMac() && !excluded
+      ? active()?.find((rule) => rule.kind === kind && rule.value === value)?.since
+      : undefined;
+    await api.setScreenExclusion(kind, value, excluded, since);
     resource.reload();
     if (kind === "site" && excluded) site.set("");
     input?.focus();
@@ -57,7 +61,7 @@ export function ExclusionSettings() {
       ) : null}
       <Each of={active() ?? []} key={(row) => row.kind + ":" + row.value}>
         {(rule) => (
-          <Setting title={rule().value}>
+          <Setting title={rule().label ?? rule().value}>
             <Button
               label={l("恢复记录", "Resume")}
               disabled={job.busy()}

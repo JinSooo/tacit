@@ -1,3 +1,4 @@
+import { onMac } from "./bridge";
 import { batch, computed, signal, View } from "nsh";
 import { api, importArchives } from "./api";
 import type { Project } from "./backendTypes";
@@ -52,7 +53,7 @@ export function App() {
     <View
       style={{ flex: 1 }}
       testID="workspace"
-      onFileDrop={(event) => {
+      onFileDrop={onMac() ? undefined : (event) => {
         if (event.uris.length)
           void importArchives(event.uris).catch(() =>
             notice.set(t("无法打开聊天记录。", "Couldn't open chat history.")),
@@ -69,8 +70,8 @@ export function App() {
       ) : (
         <Reader render={page} report={() => report()} />
       )}
-      {upgrade() ? <VisualUpgrade /> : null}
-      <WeChatImport />
+      {!onMac() && upgrade() ? <VisualUpgrade /> : null}
+      {!onMac() ? <WeChatImport /> : null}
     </View>
   );
 }

@@ -36,14 +36,14 @@ function Node(p: { draft?: boolean; open?: boolean }) {
 }
 export function TimeColumn(p: { times: string[]; open?: boolean }) {
   return (
-    <View style={{ width: timeWidth(), alignItems: "flex-start", gap: scaled(4), paddingTop: scaled(2) }}>
+    <View style={{ width: timeWidth(), alignItems: "flex-start", gap: scaled(8), paddingTop: scaled(2) }}>
       <Each of={p.times}>
         {(time, i) => (
           <Text
             style={{
               fontSize: scaled(13),
               lineHeight: scaled(20),
-              fontWeight: 400,
+              fontWeight: i() === 0 ? 600 : 400,
               fontVariant: ["tabular-nums"],
               color: i() ? c().muted : p.open ? c().accent : c().ink,
             }}
@@ -87,6 +87,7 @@ export function SegmentRow(p: {
   );
   const draftStatus = () =>
     p.organizing ? t("正在整理", "Summarizing…") : p.item.late ? t("补入的草稿", "Late draft") : t("草稿", "Draft");
+  const hasMenu = () => canEdit() || !!p.item.thread_id || !!p.item.project_id || !!p.menu;
   const actions = () => segmentItems(segmentTarget(p.item, p.date, generation()));
   const menu = (): Items => [
     (p.item.thread_id && {
@@ -131,47 +132,53 @@ export function SegmentRow(p: {
           style={{ flexDirection: "row", flex: 1, gap: timeGutter(), paddingVertical: 12, paddingHorizontal: rowEdge }}
           focusVisibleStyle={{ outlineColor: c().accent, outlineWidth: 2, borderRadius: 8 }}
         >
-          {!p.localDate ? <Node draft={p.draft} open={p.open} /> : null}
+          {p.draft && !p.localDate ? <Node draft /> : null}
           <View
             style={{
               position: "absolute",
-              left: rowEdge + timeWidth() - scaled(7),
+              left: axisX() - scaled(6),
               top: nodeY() - scaled(6),
-              opacity: controlsShown() ? 1 : 0,
+              opacity: controlsShown() && !p.draft ? 1 : 0,
             }}
           >
             <Icon name={p.open ? "caret-down" : "caret-right"} size={scaled(12)} color={c().muted} />
           </View>
           <TimeColumn times={times()} open={p.open} />
           <Stack flex={1} gap={scaled(4)}>
-            <Row gap={8} style={{ alignItems: "flex-start" }}>
+            {/* Reserve the trailing action in the heading only. A line
+                of preview text uses the entire reading column. */}
+            <Row gap={8} style={{ alignItems: "flex-start", paddingRight: hasMenu() ? 22 : 0 }}>
               <View style={{ flex: 1 }}>
-                <Prose size={17} bold={!p.dim && !p.draft && !p.member} tone={p.dim ? "muted" : "ink"}>
+                <Prose size={17} medium={!p.dim && !p.draft && !p.member} tone={p.dim ? "muted" : "ink"}>
                   <MatchText text={copy().title} query={p.query} />
                 </Prose>
               </View>
               {p.project ? (
                 <View style={{ maxWidth: "28%", paddingTop: scaled(2) }}>
-                  <Label size={scaled(13)} tone="muted" lines={1}>
+                  <Label size={scaled(12)} tone="muted" lines={1}>
                     {p.project}
                   </Label>
                 </View>
               ) : null}
               {p.draft && (p.organizing || p.item.late || p.open) ? <Hint>{draftStatus()}</Hint> : null}
               <View style={{ paddingTop: scaled(4) }}>
-                <SourceIcons item={p.item} lang={lang()} size={scaled(16)} />
+                <SourceIcons item={p.item} lang={lang()} size={scaled(20)} />
               </View>
             </Row>
             {copy().description && copy().description !== copy().title ? (
-              <Prose size={15} tone={p.dim ? "muted" : "body"} lines={p.open ? undefined : 3}>
+              <Prose
+                size={15}
+                tone={p.dim ? "muted" : "body"}
+                lines={p.open || p.member ? undefined : p.localDate ? 3 : 1}
+              >
                 <MatchText text={copy().description!} query={p.query} />
               </Prose>
             ) : null}
           </Stack>
         </View>
-        {canEdit() || p.item.thread_id || p.item.project_id || p.menu ? (
+        {hasMenu() ? (
           <View
-            style={{ opacity: controlsShown() ? 1 : 0, alignSelf: "flex-start", marginTop: nodeY() - 14 }}
+            style={{ position: "absolute", right: 0, top: nodeY() - 14, opacity: controlsShown() ? 1 : 0 }}
             focusWithinStyle={{ opacity: 1 }}
           >
             <More compact id={"segment-menu-" + p.item.id} items={menu} />
@@ -180,7 +187,7 @@ export function SegmentRow(p: {
       </View>
       {p.hint && !p.open ? (
         <View style={{ paddingLeft: rowEdge + textInset(), paddingBottom: 12 }}>
-          <Label tone="muted" size={scaled(13)}>
+          <Label tone="muted" size={scaled(12)}>
             {p.hint}
           </Label>
         </View>

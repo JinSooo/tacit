@@ -4,6 +4,21 @@ import SwiftUI
 import Testing
 @testable import Collector
 
+/// Only observe reads made by this window. A SwiftUI RecordReading is no
+/// longer mounted, so checking it cannot catch a stale NSH detail screen.
+private final class LinkFixture: ViewerFixtureProtocol, @unchecked Sendable {
+  private static let lock = NSLock()
+  nonisolated(unsafe) private static var delivered: Set<String> = []
+  static func hasRead(_ id: String) -> Bool { lock.withLock { delivered.contains(id) } }
+  static func reset() { lock.withLock { delivered.removeAll() } }
+  override func startLoading() {
+    super.startLoading()
+    if let url = request.url, url.path.hasPrefix("/v1/records/r-") {
+      _ = Self.lock.withLock { Self.delivered.insert(url.lastPathComponent) }
+    }
+  }
+}
+
 @MainActor @Suite struct TacitCommandTests {
   /// The actual Bun and Swift ends: the numbers, the name and the answer have to agree.
   @Test func everyRequestReachesTheAppAndGetsItsAnswer() async throws {
@@ -119,13 +134,19 @@ import Testing
     let suite = "test.tacit.link-window.\(UUID().uuidString)"
     let preferences = try #require(UserDefaults(suiteName: suite))
     defer { preferences.removePersistentDomain(forName: suite) }
-    let store = ViewerStore(api: ViewerFixtureProtocol.api(), device: "fixture", controls: nil, preferences: preferences)
+    LinkFixture.reset()
+    let store = ViewerStore(api: LinkFixture.api(), device: "fixture", controls: nil, preferences: preferences)
     store.section = .search
     let window = NSWindow(contentRect: NSRect(x: -4000, y: -4000, width: 1180, height: 760), styleMask: [.titled, .resizable],
                           backing: .buffered, defer: false)
     window.isReleasedWhenClosed = false
-    window.contentViewController = NSHostingController(rootView: AnyView(
-      AppLanguageScope { ViewerAppearanceScope { RootView().environment(store) } }.defaultAppStorage(preferences)))
+    let prepared = MacReader(store: store)
+    let initial = prepared.start(opening: true)
+    let hosting = NSHostingController(rootView: AnyView(
+      AppLanguageScope { ViewerAppearanceScope { RootView(prepared: prepared).environment(store) } }
+        .defaultAppStorage(preferences)))
+    hosting.sizingOptions = []
+    ViewerWindow.install(hosting, in: window)
     window.orderBack(nil)
     defer { window.close() }
     // The other window tests share this thread and have deadlines, so one page change is all this one makes.
@@ -136,15 +157,23 @@ import Testing
       }
     }
     try await settle()
-    store.show(.record("record-1"))
-    try await settle()
-    #expect(store.section == .review)
-    #expect(store.path == [.reviewRecord("record-1")])
-    // A second link of the same kind reused the page that was already open, whose loader had finished: the window kept
-    // showing a spinner (2026-12-17).
-    store.show(.record("record-2"))
-    let second = store.reading.state(.init(path: [.reviewRecord("record-2")])) { RecordReading() }
-    for _ in 0..<40 where second.loadedRevision == nil && second.error == nil && second.message == nil { try await settle() }
-    #expect(second.loadedRevision != nil || second.error != nil || second.message != nil)
+    let reader = try #require(store.nativeReader)
+    #expect(reader === prepared)
+    #expect(initial.window === window)
+    // Offscreen fixture windows do not receive real occlusion notifications.
+    reader.send("reader-visibility", ["visible": true, "sessionLocked": false, "gainedFocus": true])
+    for id in ["r-2026-11-26-1", "r-2026-11-26-2"] {
+      store.show(.record(id))
+      for _ in 0..<30 where !LinkFixture.hasRead(id) { try await settle() }
+      try await settle()
+      #expect(store.section == .review)
+      #expect(store.path == [.reviewRecord(id)])
+      #expect(LinkFixture.hasRead(id))
+    }
+    try await reader.withdrawForCut()
+    reader.stop()
+    #expect(store.nativeReader == nil && prepared.surface == nil)
+    let replacement = NSHWorkspace(store: store, prepared: prepared).makeCoordinator()
+    #expect(replacement !== reader)
   }
 }

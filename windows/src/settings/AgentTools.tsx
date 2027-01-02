@@ -1,5 +1,6 @@
 import { cleanup, computed, signal, View } from "nsh";
 import { api, RequestError } from "../api";
+import { onMac } from "../bridge";
 import type { AgentState } from "../backendTypes";
 import type { AgentInstaller } from "../settingsTypes";
 import type { Lang } from "../i18n";
@@ -61,8 +62,11 @@ function AccessNote() {
   );
 }
 
+// Windows can enumerate local tools through its CLI when paired. The Mac's
+// local-only endpoint is unavailable while it is reading a remote library.
+const canListTools = () => canEdit() && !(onMac() && remote());
 const agentSettings = (interval?: number) =>
-  read(api.agentSettings, { enabled: canEdit, key: () => String(generation()), interval });
+  read(api.agentSettings, { enabled: canListTools, key: () => String(generation()), interval });
 
 export function AgentTools() {
   const lang = language(),
@@ -72,6 +76,7 @@ export function AgentTools() {
     <Stack gap={7}>
       <Group
         rows
+        separated
         title={l("用 AI 工具查记录", "Query records with AI tools")}
         help={
           <Help
@@ -87,7 +92,7 @@ export function AgentTools() {
           <Hint danger>{settingsWords(lang).unavailable}</Hint>
         ) : !canEdit() ? (
           <ManagementNotice agents />
-        ) : data.value() ? (
+        ) : !canListTools() ? null : data.value() ? (
           <>
             <Each of={data.value()!.tools.filter(listed)} key={(item) => item.id}>
               {(tool) =>
@@ -122,7 +127,7 @@ export function AgentTools() {
             value={remote() ? l("在保存记录的电脑上管理", "Manage on the host computer") : l("本机与其他设备", "This computer and other devices")}
             to={{ page: "mcpAccess" }} />
         ) : null}
-        {canEdit() && data.value() ? (
+        {canListTools() && data.value() ? (
           <Link icon="plus" title={w.otherTools} value={l("命令和 JSON", "Command and JSON")} to={{ page: "agentInstructions" }} />
         ) : null}
       </Group>

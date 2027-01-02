@@ -65,7 +65,7 @@ struct ActionIcon: View {
     Image(systemName: name)
       .font(.body.weight(.medium))
       .dynamicTypeSize(...DynamicTypeSize.accessibility2)
-      .frame(width: 48, height: 48)
+      .frame(width: MobileLayout.control, height: MobileLayout.control)
       .contentShape(Rectangle())
       .accessibilityLabel(label)
   }
@@ -198,6 +198,18 @@ private struct DayTurn<Content: View>: View {
   }
 }
 
+/// Each day owns its own position, including during a day transition.
+private struct DayScroll<Content: View>: View {
+  @State private var landing = TimelineLanding()
+  @ViewBuilder let content: (TimelineLanding) -> Content
+
+  var body: some View {
+    ScrollView { content(landing) }
+      .scrollPosition($landing.position)
+      .onScrollPhaseChange { _, phase in landing.phaseChanged(phase) }
+  }
+}
+
 struct Timeline: View {
   @Environment(Phone.self) private var phone
   @Environment(\.dynamicTypeSize) private var typeSize
@@ -245,76 +257,75 @@ struct Timeline: View {
     VStack(spacing: 0) {
       if !scrollingHeader { header.paperEdge().zIndex(1) }
       DayTurn(date: date, reduced: reduceMotion) {
-        ScrollViewReader { reader in
-          ScrollView {
-            if scrollingHeader { header }
-            LazyVStack(alignment: .leading, spacing: 20) {
-              if date == today {
-                if phone.ready || phone.canStopRecording {
-                  RecordingNotice(welcome: $welcome, hasHistory: !days.isEmpty)
-                } else if openFailed {
-                  Button(words("重新打开本机记录", "Retry opening records")) {
-                    openFailed = false
-                    Task { await phone.open() }
-                  }.buttonStyle(PaperActionStyle())
-                } else {
-                  PaperLoading(words("正在打开本机记录…", "Opening records…"))
-                }
-                if !reminders.due.isEmpty { RecordingExpiryList(items: reminders.due, review: $review) }
-                if let voice = phone.book.candidate { ConfirmVoice(voice: voice) }
+        DayScroll { landing in
+          if scrollingHeader { header }
+          LazyVStack(alignment: .leading, spacing: 20) {
+            if date == today {
+              if phone.ready || phone.canStopRecording {
+                RecordingNotice(welcome: $welcome, hasHistory: !days.isEmpty)
+              } else if openFailed {
+                Button(words("重新打开本机记录", "Retry opening records")) {
+                  openFailed = false
+                  Task { await phone.open() }
+                }.buttonStyle(PaperActionStyle())
+              } else {
+                PaperLoading(words("正在打开本机记录…", "Opening records…"))
               }
-              if !gaps.isEmpty { RecordingGaps(gaps: gaps) }
-              if hasPhone || phone.connection.canView {
-                ComputerDaySection(date: date, send: phone.connection.viewerRequest(phone), localDevice: phone.connection.lastDevice,
-                                   localRecordIDs: book.localRecordIDs, filter: filter, localTalks: visible, media: local ? media : [],
-                                   includeShared: phone.connection.canView, includeMessages: local && book.weChatDays.contains(date)) {
-                  sharedDevices = $0
-                }
-              }
-              if !pending.isEmpty {
-                DisclosureGroup(isExpanded: $expanded) {
-                  LazyVStack(alignment: .leading, spacing: 0) {
-                    ForEach(pending) { talk in TalkLink(talk: talk) }
-                  }
-                } label: {
-                  SwiftUI.Text(words("\(pending.count) 段录音未转写", "Untranscribed recordings (\(pending.count))"))
-                    .font(Paper.body.monospacedDigit()).foregroundStyle(Paper.muted).frame(minHeight: 48)
-                }
-                .disclosureGroupStyle(PaperDisclosureStyle(itemCount: pending.count))
-              }
-              if visible.isEmpty && pending.isEmpty && gaps.isEmpty && media.isEmpty && phone.ready && !phone.book.weChatDays.contains(date) && !phone.book.computerDays.contains(date) {
-                if date == today && days.isEmpty {
-                  VStack(alignment: .leading, spacing: 0) {
-                    if phone.connection.name == nil {
-                      NavigationLink { ConnectionPage() } label: {
-                        firstStep(words("连接电脑", "Connect a computer"), icon: "desktopcomputer")
-                      }
-                    }
-                    NavigationLink { MediaImportPage() } label: {
-                      firstStep(words("导入照片、音频或视频", "Import photos, audio or video"), icon: "photo.on.rectangle")
-                    }
-                    NavigationLink { WeChatImportPage() } label: {
-                      firstStep(words("导入微信记录", "Import from WeChat"), icon: "square.and.arrow.down")
-                    }
-                  }.buttonStyle(.plain).font(Paper.body).padding(.top, 8)
-                } else if date != today || (!phone.canStopRecording && phone.status != .saving && phone.relay.offer == nil &&
-                  phone.speechSetup != .preparing && phone.speechSetup != .waiting) {
-                  SwiftUI.Text(words("这一天没有记录。", "No records for this day."))
-                    .font(Paper.pageType(.body, size: 17)).foregroundStyle(Paper.muted)
-                    .frame(maxWidth: .infinity).padding(.top, 60)
-                }
-              }
-              if let previous {
-                let earlier = Calendar.current.isDateInYesterday(previous)
-                  ? words("接着看昨天", "Continue to yesterday")
-                  : words("接着看 \(previous.calendarLabel)", "Continue to \(previous.calendarLabel)")
-                Button(earlier) { selected = previous }
-                  .font(Paper.body).frame(maxWidth: .infinity, minHeight: 48)
+              if !reminders.due.isEmpty { RecordingExpiryList(items: reminders.due, review: $review) }
+              if let voice = phone.book.candidate { ConfirmVoice(voice: voice) }
+            }
+            if !gaps.isEmpty { RecordingGaps(gaps: gaps) }
+            if hasPhone || phone.connection.canView {
+              ComputerDaySection(date: date, send: phone.connection.viewerRequest(phone), localDevice: phone.connection.lastDevice,
+                                 localRecordIDs: book.localRecordIDs, filter: filter, localTalks: visible, media: local ? media : [],
+                                 includeShared: phone.connection.canView, includeMessages: local && book.weChatDays.contains(date),
+                                 landing: landing) {
+                sharedDevices = $0
               }
             }
-            .padding(.horizontal, 20).padding(.top, 16).padding(.bottom, 28)
+            if !pending.isEmpty {
+              DisclosureGroup(isExpanded: $expanded) {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                  ForEach(pending) { talk in TalkLink(talk: talk) }
+                }
+              } label: {
+                SwiftUI.Text(words("\(pending.count) 段录音未转写", "Untranscribed recordings (\(pending.count))"))
+                  .font(Paper.body.monospacedDigit()).foregroundStyle(Paper.muted).frame(minHeight: 48)
+              }
+              .disclosureGroupStyle(PaperDisclosureStyle(itemCount: pending.count))
+            }
+            if visible.isEmpty && pending.isEmpty && gaps.isEmpty && media.isEmpty && phone.ready && !phone.book.weChatDays.contains(date) && !phone.book.computerDays.contains(date) {
+              if date == today && days.isEmpty {
+                VStack(alignment: .leading, spacing: 0) {
+                  if phone.connection.name == nil {
+                    NavigationLink { ConnectionPage() } label: {
+                      firstStep(words("连接电脑", "Connect a computer"), icon: Image(systemName: "desktopcomputer"))
+                    }
+                  }
+                  NavigationLink { MediaImportPage() } label: {
+                    firstStep(words("导入照片、音频或视频", "Import photos, audio or video"), icon: Image(systemName: "photo.on.rectangle"))
+                  }
+                  NavigationLink { WeChatImportPage() } label: {
+                    firstStep(words("导入微信记录", "Import from WeChat"),
+                              icon: Image("WeChatSource").resizable().scaledToFit().frame(width: 21, height: 21))
+                  }
+                }.buttonStyle(.plain).font(Paper.body).padding(.top, 8)
+              } else if date != today || (!phone.canStopRecording && phone.status != .saving && phone.relay.offer == nil &&
+                phone.speechSetup != .preparing && phone.speechSetup != .waiting) {
+                SwiftUI.Text(words("这一天没有记录。", "No records for this day."))
+                  .font(Paper.pageType(.body, size: 17)).foregroundStyle(Paper.muted)
+                  .frame(maxWidth: .infinity).padding(.top, 60)
+              }
+            }
+            if let previous {
+              let earlier = Calendar.current.isDateInYesterday(previous)
+                ? words("接着看昨天", "Continue to yesterday")
+                : words("接着看 \(previous.calendarLabel)", "Continue to \(previous.calendarLabel)")
+              Button(earlier) { selected = previous }
+                .font(Paper.body).frame(maxWidth: .infinity, minHeight: 48)
+            }
           }
-          .environment(\.timelineReader, reader)
+          .padding(.horizontal, 20).padding(.top, 16).padding(.bottom, 28)
         }
       }
       .modifier(ComputerRefresh())
@@ -380,9 +391,9 @@ struct Timeline: View {
     today = expiryTime.day
   }
 
-  private func firstStep(_ label: String, icon: String) -> some View {
+  private func firstStep(_ label: String, icon: some View) -> some View {
     HStack(spacing: 12) {
-      Image(systemName: icon).dynamicTypeSize(...DynamicTypeSize.xLarge)
+      icon.dynamicTypeSize(...DynamicTypeSize.xLarge)
         .frame(width: 24).foregroundStyle(Paper.accent).accessibilityHidden(true)
       SwiftUI.Text(label).foregroundStyle(Paper.ink).frame(maxWidth: .infinity, alignment: .leading)
       Image(systemName: "chevron.right").font(.footnote).foregroundStyle(Paper.muted).accessibilityHidden(true)
@@ -531,7 +542,7 @@ struct TimelineHeader: View {
       }
     }
     .foregroundStyle(Paper.ink)
-    .padding(.leading, 20).padding(.trailing, 6).padding(.vertical, 2)
+    .padding(.leading, MobileLayout.gutter).padding(.trailing, MobileLayout.trailing).padding(.vertical, 2)
   }
 
   private var tools: some View {

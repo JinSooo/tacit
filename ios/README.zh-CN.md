@@ -1,4 +1,4 @@
-<!-- source: ios/README.md @ 4ddd7d285d3897ab4d5d87f11f8b943613d61246 -->
+<!-- source: ios/README.md @ 9efcadcb35a1634700ed483cc86d2afc1d1fca3d -->
 
 # Tacit iPhone 版 · 0.3.0（11）
 
@@ -181,6 +181,8 @@
 ## 从仓库根目录构建
 
 在装有 Xcode、iPhone 模拟器运行时和普通话 Tingting 系统声音的 Mac 上执行下面的命令。准备脚本校验下载文件的 SHA-256，优先复用已有模型，用系统声音合成测试语音。下载内容和测试音频都在忽略提交的 `ios/.build` 下。只有测试包内置模型文件。更新共用语音模型目录后，运行 `bun ios/speech-models.ts` 重新生成应用的下载清单。
+
+还需要 Bun 和 Rust 1.97 或更高版本。运行 `rustup target add aarch64-apple-ios aarch64-apple-ios-sim`。Intel Mac 的模拟器目标改用 `x86_64-apple-ios`。准备脚本会在 `ios/.build/nsh` 分别构建真机和模拟器的 NSH 运行时。Xcode 将与 Android 共用的阅读界面编译成字节码随应用打包。首次构建需要下载锁定的 Cargo 包和固定版本的 NSH 编译器。单独检查阅读界面可运行 `bun scripts/mobile-ui.ts check`。
 
 ```sh
 ios/prepare.sh

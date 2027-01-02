@@ -33,10 +33,10 @@ export function Privacy() {
         />
         <SavedVoicesSetting icon />
       </Group>
-      <Group rows title={t("访问与保护", "Access and protection")}>
-        <Link icon="book-open" title={t("AI 读过什么", "What AI has read")} to={{ page: "audit" }} />
+      <Group rows separated title={t("访问与保护", "Access and protection")}>
+        <Link icon="list-bullets" title={t("AI 读过什么", "What AI has read")} to={{ page: "audit" }} />
         <Link
-          icon="lock-key"
+          icon="lock"
           title={t("密码和私密内容", "Passwords and private content")}
           detail={t("已连接的 AI 工具读不到私密记录", "Connected AI tools can’t read private records")}
           to={{ page: "privacyRules" }}

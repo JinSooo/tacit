@@ -1,10 +1,11 @@
+import { movedReader } from "../session";
+import { onMac } from "../bridge";
 import { IssueReportButton } from "../report/actions";
 import { dayRange, RecoveryNotice, recoveryState } from "./RecordingRecovery";
 import { TimelineNotice, timelineNotices } from "./TimelineNotice";
 import { computed, effect, keymap, List, signal, untracked, View, type JSX, type ListRef } from "nsh";
 import { cutting } from "../segment-delete/SegmentCutSheet";
 import { importing } from "../wechat-import/WeChatImport";
-import { palette as c } from "../appearance";
 import { api } from "../api";
 import type { Project } from "../backendTypes";
 import { beingDeleted } from "./SegmentActions";
@@ -36,9 +37,20 @@ import {
   t,
   timeline,
 } from "../session";
-import { Button, Copy, Failure, Hint, Loading, More, Prose, Row, Stack, Tool, type Items } from "../ui/Controls";
-import { axisX, columnWidth, compactHeight, nodeY, pageEnd, pageInset, pageTop, rowEdge } from "../ui/layout";
-import { scaled } from "../ui/readingSize";
+import {
+  Button,
+  Copy,
+  Failure,
+  Hint,
+  Loading,
+  More,
+  ReadingLead,
+  Row,
+  Tool,
+  ToolbarGroup,
+  type Items,
+} from "../ui/Controls";
+import { columnWidth, compactHeight, pageEnd, pageInset, pageTop, rowEdge } from "../ui/layout";
 import { segmentTarget } from "./segmentTarget";
 import { usePageTools } from "../ui/pageTools";
 import { hintSeen, hintWanted } from "../ui/hints";
@@ -268,6 +280,7 @@ export function Timeline(p: { projects: Project[]; before?: JSX.Element; extra?:
     ...(p.extra?.() ?? []),
   ];
   function Header() {
+    const overOverview = signal(false);
     return (
       <View style={{ alignItems: "center", paddingHorizontal: pageInset() }}>
         <View
@@ -275,12 +288,14 @@ export function Timeline(p: { projects: Project[]; before?: JSX.Element; extra?:
           style={{
             width: "100%",
             maxWidth: columnWidth,
-            gap: compactHeight() ? 12 : 16,
-            paddingTop: pageTop(),
-            paddingBottom: pageTop(),
+            gap: summary() ? 10 : compactHeight() ? 12 : 16,
+            paddingTop: pageTop() + 4,
+            paddingBottom: pageTop() - (summary() ? 0 : 4),
           }}
         >
-          <DayHeading />
+          <View style={{ paddingBottom: summary() ? 0 : 8 }}>
+            <DayHeading />
+          </View>
           {p.before}
           <RecoveryNotice state={recovery} />
           <Failure error={data.error()} retry={data.reload} />
@@ -293,17 +308,18 @@ export function Timeline(p: { projects: Project[]; before?: JSX.Element; extra?:
           ) : null}
           {!data.error() && data.value() === undefined ? <Loading /> : null}
           {summary() ? (
-            <Stack gap={6}>
-              <Row>
-                <View style={{ flex: 1, maxWidth: 612 }}>
-                  <Prose size={18} serif id="overview">
-                    {summary()}
-                  </Prose>
-                </View>
+            <View
+              style={{ flexDirection: "row", alignItems: "center", gap: 8 }}
+              onMouseEnter={() => overOverview.set(true)}
+              onMouseLeave={() => overOverview.set(false)}
+            >
+              <View style={{ flex: 1, maxWidth: 612 }}>
+                <ReadingLead text={summary()!} id="overview" />
+              </View>
+              <View style={{ opacity: overOverview() ? 1 : 0 }} focusWithinStyle={{ opacity: 1 }}>
                 <Copy iconOnly value={summary()} />
-              </Row>
-              {cutoff() ? <Hint>{cutoff()}</Hint> : null}
-            </Stack>
+              </View>
+            </View>
           ) : null}
           {items().length ? <DayActivityStrip day={day()} items={items()} lang={lang()} /> : null}
           <TimelineNotice projects={p.projects} data={notices} today={today()} atTop={top()} />
@@ -317,7 +333,7 @@ export function Timeline(p: { projects: Project[]; before?: JSX.Element; extra?:
       </View>
     );
   }
-  function EntryView(q: { entry: Entry; index: number }) {
+  function EntryView(q: { entry: Entry }) {
     const row = () => {
       const e = q.entry;
       return "row" in e ? e : undefined;
@@ -329,30 +345,6 @@ export function Timeline(p: { projects: Project[]; before?: JSX.Element; extra?:
     return (
       <View style={{ alignItems: "center", paddingHorizontal: pageInset() - rowEdge }}>
         <View style={{ width: "100%", maxWidth: columnWidth + rowEdge * 2 }}>
-          {q.index > 0 && entries()[q.index - 1]?.key !== show() ? (
-            <View
-              style={{
-                position: "absolute",
-                left: axisX(),
-                top: 0,
-                height: nodeY() - scaled(9),
-                width: 1,
-                backgroundColor: c().line,
-              }}
-            />
-          ) : null}
-          {q.index + 1 < entries().length && show() !== q.entry.key ? (
-            <View
-              style={{
-                position: "absolute",
-                left: axisX(),
-                top: nodeY() + scaled(10),
-                bottom: 0,
-                width: 1,
-                backgroundColor: c().line,
-              }}
-            />
-          ) : null}
           {row() ? (
             <SegmentRow
               item={row()!.row.item}
@@ -401,20 +393,30 @@ export function Timeline(p: { projects: Project[]; before?: JSX.Element; extra?:
         <Devices ids={ids()} value={filter()} change={device.set} />
       ),
     trailing: () => (
-      <Row gap={4}>
-        {organizing.enabled() && drafts().length ? <OrganizeButton state={organizing} /> : null}
-        <DayTools />
-        {canManage() ? (
-          <Tool
-            id="add-note"
-            size={16}
-            icon="note-pencil"
-            label={t("补写一条记录", "Add a note")}
-            tip={t("补写一条记录", "Add a note") + " (Ctrl+N)"}
-            onPress={() => push({ page: "note", day: day() })}
-          />
+      <Row gap={8}>
+        {!onMac() && canManage() ? (
+          <ToolbarGroup>
+            <Tool
+              id="add-note"
+              size={16}
+              icon="note-pencil"
+              label={t("补写一条记录", "Add a note")}
+              tip={t("补写一条记录", "Add a note") + " (Ctrl+N)"}
+              onPress={() => push({ page: "note", day: day() })}
+            />
+          </ToolbarGroup>
         ) : null}
-        <More id="day-menu" items={menu} />
+        {organizing.enabled() && drafts().length ? (
+          <ToolbarGroup>
+            <OrganizeButton state={organizing} />
+          </ToolbarGroup>
+        ) : null}
+        <ToolbarGroup id="day-controls">
+          <DayTools />
+        </ToolbarGroup>
+        <ToolbarGroup>
+          <More id="day-menu" items={menu} />
+        </ToolbarGroup>
       </Row>
     ),
   });
@@ -461,24 +463,28 @@ export function Timeline(p: { projects: Project[]; before?: JSX.Element; extra?:
           style={{ flex: 1 }}
           header={() => <Header />}
           onScroll={(e) => {
-            if (populated()) place().offset = e.offset.y;
+            if (populated()) {
+              place().offset = e.offset.y;
+              movedReader();
+            }
             top.set(e.offset.y < 130);
           }}
           footer={() => (
             <View
               style={{ paddingHorizontal: pageInset(), paddingTop: 20, paddingBottom: pageEnd(), alignItems: "center" }}
             >
-              <View style={{ width: "100%", maxWidth: columnWidth, alignItems: "flex-start" }}>
+              <Row style={{ width: "100%", maxWidth: columnWidth }}>
+                <View style={{ flex: 1 }}>{cutoff() ? <Hint>{cutoff()}</Hint> : null}</View>
                 {entries().length ? (
-                  <View style={{ marginLeft: -6 }}>
+                  <View style={{ marginRight: -6 }}>
                     <Button id="detailed" label={common.allRecords} kind="link" onPress={() => detailed.set(true)} />
                   </View>
                 ) : null}
-              </View>
+              </Row>
             </View>
           )}
         >
-          {(entry, index) => <EntryView entry={entry()} index={index()} />}
+          {(entry) => <EntryView entry={entry()} />}
         </List>
       )}
     </View>

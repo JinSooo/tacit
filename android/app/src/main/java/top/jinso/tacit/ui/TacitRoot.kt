@@ -74,7 +74,8 @@ internal fun TacitRoot(
     val scope = rememberCoroutineScope()
     val activity = LocalActivity.current as ViewModelStoreOwner
     val reading = remember(activity) { ViewModelProvider(activity)[ReadingModel::class.java] }
-    var vault by remember { mutableStateOf<Vault?>(null) }
+    val opened = remember(app) { mutableStateOf<Vault?>(null) }
+    var vault by opened
     var locked by remember { mutableStateOf(false) }
     var retrying by remember { mutableStateOf(false) }
     var openAttempt by remember { mutableIntStateOf(0) }
@@ -106,13 +107,22 @@ internal fun TacitRoot(
     var dayEpoch by rememberSaveable { mutableStateOf<Long?>(null) }
     val day = clock.selectedDay(dayEpoch?.let(LocalDate::ofEpochDay))
     var selectedItem by remember { mutableStateOf<SharedTimelineSelection?>(null) }
-    val (loadFailed, retryRecordings) = rememberRecordedConversations(
-        app, vault, reading, resumed, active = !settingsOpen && mediaTarget == null && detail == null && conversation.isEmpty() &&
-            (search == null || reading.recorded == null),
-    )
     val recorded = reading.recorded
+    val linkedDay = selectedItem?.day
+    val window = remember(day, clock.zone, linkedDay) {
+        val current = recorded?.window?.takeIf { it.shows(day, clock.zone) }?.copy(linked = null)
+            ?: RecordingWindow(day, clock.zone)
+        current.copy(linked = linkedDay?.takeUnless { current.includes(it, clock.zone) })
+    }
+    val waitingForItem = linkedDay != null && recorded?.window?.includes(linkedDay, clock.zone) == false
+    val (loadFailed, retryRecordings) = rememberRecordedConversations(
+        app, opened, reading, resumed, window, active = !settingsOpen && mediaTarget == null && detail == null && conversation.isEmpty() &&
+            (search == null || recorded == null || waitingForItem),
+    )
     val rows = recorded?.rows ?: selectedItem?.searchRows
-    val localDays = remember(rows, clock.zone, media) { LocalConversationDays(rows.orEmpty(), clock.zone, media.orEmpty()) }
+    val localDays = remember(rows, clock.zone, media, recorded?.window) {
+        LocalConversationDays(rows.orEmpty(), clock.zone, media.orEmpty(), recorded?.window)
+    }
     val timelineItem = remember(selectedItem, destination, timelineDays, localDays, recorded?.localRootIds) {
         selectedItem?.takeIf { it.destination == destination }?.let { selected ->
             val roots = recorded?.localRootIds ?: selected.searchRows?.flatMapTo(hashSetOf()) { row ->
@@ -124,7 +134,9 @@ internal fun TacitRoot(
             ).filterIsInstance<PhoneTimelineEntry.Shared>().firstOrNull { it.key == selected.key }
         }
     }
-    LaunchedEffect(timelineItem) { if (timelineItem == null) selectedItem = null }
+    LaunchedEffect(timelineItem, selectedItem, waitingForItem, loadFailed) {
+        if (timelineItem == null && (!waitingForItem || loadFailed)) selectedItem = null
+    }
     // Catch-ups follow what you are reading: today's timeline itself, not a page opened over it or another day.
     val todayShown = vault != null && !locked && !settingsOpen && detail == null && conversation.isEmpty() &&
         timelineItem == null && mediaTarget == null && search == null && day == clock.today
@@ -184,7 +196,7 @@ internal fun TacitRoot(
                 reading.searchTarget = null
             }
             askOriginal != null -> askOriginal = null
-            timelineItem != null -> selectedItem = null
+            selectedItem != null -> selectedItem = null
             search != null -> reading.search = null
         }
     }
@@ -388,7 +400,7 @@ internal fun TacitRoot(
                             ) TimelineDetails(app, shownItem, timeline.invalidation, ::back, groupHeading) { reading.conversation = it }
                         }
                         page.kind == PageKind.HOME -> AudioPage(
-                            app, reading, resumed, ::notify, ::offerUndo, ::settings, { reading.search = ConversationSearchState() },
+                            app, reading, resumed, ::notify, ::offerUndo, ::settings, { ask -> reading.search = ConversationSearchState(ask) },
                             { reading.conversation = it }, localDays, timelineDays.takeIf { recorded != null }.orEmpty(),
                             timeline.staleSync(clock.today, zone = clock.zone), clock, day,
                             { dayEpoch = it.takeUnless { it == clock.today }?.toEpochDay() },

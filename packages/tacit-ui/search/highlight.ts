@@ -1,4 +1,4 @@
-import { foldSearchText as fold } from "../../../packages/record/search-snippet";
+import { foldSearchText as fold } from "../../record/search-snippet";
 
 let characters: Intl.Segmenter | undefined;
 export function graphemes(text: string) {

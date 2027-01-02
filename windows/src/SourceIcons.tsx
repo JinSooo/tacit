@@ -1,4 +1,5 @@
 import { colorScheme, computed, effect, Image, signal, View } from "nsh";
+import { invoke, onMac } from "./bridge";
 import { api } from "./api";
 import { palette as c } from "./appearance";
 import type { SourceApp, TimelineItem } from "./backendTypes";
@@ -9,12 +10,13 @@ import { ServiceIcon, Tip } from "./ui/Controls";
 import { visible } from "./useResource";
 
 const cache = new Map<string, Promise<string | null>>();
-function nativeIcon(exe: string) {
+function nativeIcon(exe: string, app: SourceApp) {
   const existing = cache.get(exe);
   if (existing) return existing;
   if (cache.size >= 128) cache.clear();
-  const lookup = api
-    .icon(exe)
+  const lookup = (onMac()
+    ? invoke<string | null>("app_icon", { source: app.source, app: app.app })
+    : api.icon(exe))
     .catch(() => null)
     .then((png) => {
       if (!png && cache.get(exe) === lookup) cache.delete(exe);
@@ -62,13 +64,13 @@ export function SourceIcon(p: { app: SourceApp; lang: Lang; size?: number }) {
   const image = signal<string>();
   const size = () => p.size ?? 16;
   effect(() => {
-    const names = info().executables;
+    const names = onMac() ? [JSON.stringify([p.app.source, p.app.app])] : info().executables;
     image.set(undefined);
     if (!names.length || !visible()) return;
     let active = true;
     void (async () => {
       for (const exe of names) {
-        const png = await nativeIcon(exe);
+        const png = await nativeIcon(exe, p.app);
         if (!active) return;
         if (png) {
           image.set(png);

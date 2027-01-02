@@ -363,7 +363,7 @@
     <string name="recording_resume_title">录音停了</string>
     <string name="recording_resume_body">点一下接着录</string>
     <string name="recording_notifications_off">录音通知未开启</string>
-    <string name="recording_off">录音没有开启</string>
+    <string name="recording_off">录音未开启</string>
     <string name="recording_restart_hint">手机重启或系统中断录音后，需打开 Tacit 继续录音。</string>
     <string name="recording_save_failed">录音未能保存，请检查存储空间后重试</string>
     <string name="recording_speaker_playing">手机正在外放声音，暂不录音</string>
@@ -417,6 +417,13 @@
     <string name="save_failed">保存失败，请重试。</string>
     <string name="saved">已保存</string>
     <string name="scan_mac_qr">扫描电脑上的二维码</string>
+    <string name="ask_records">问一问</string>
+    <string name="ask_prompt">你想找什么？</string>
+    <string name="ask_local_search">输入记得的词，在本机找原话。</string>
+    <string name="ask_mobile_scope">这部手机的对话</string>
+    <string name="ask_desktop_scope">电脑上的记录</string>
+    <string name="search_records">搜索原话</string>
+    <string name="timeline_jump">按时间定位</string>
     <string name="search">搜索</string>
     <string name="search_no_results">这台手机上没找到</string>
     <string name="search_history_incomplete">手机上暂未找到，历史记录还没同步完</string>
@@ -494,6 +501,10 @@
     <string name="cloud_transcription_response">服务商没有返回转写结果，请检查服务地址和模型。</string>
     <string name="cloud_transcription_network">没连上服务商，请检查网络后再试。</string>
     <string name="speech_models_hint">语音模型能识别人声，也能在手机上直接转写。</string>
+    <string name="transcription_method">转写方式</string>
+    <string name="settings_on_device">本机数据</string>
+    <string name="settings_archive">归档与备份</string>
+    <string name="settings_audio_expires">原声到期后，已保存的文字仍可查看。</string>
     <string name="speech_transcription">语音转写</string>
     <string name="status_unknown">暂时无法检查</string>
     <string name="stop">停止</string>
@@ -544,7 +555,7 @@
     <string name="today">今天</string>
     <string name="today_at">今天 %1$s</string>
     <string name="transcribe_this_clip">补转写这段</string>
-    <string name="turn_on">开启</string>
+    <string name="turn_on">开始录音</string>
     <string name="undo">撤销</string>
     <string name="undo_failed">暂时无法撤销，请稍后重试</string>
     <string name="untranscribed_already_removed">这段录音已不存在</string>
@@ -689,7 +700,7 @@
     <string name="exclude_from_summaries_message">这段的原文和读取权限会保留。以后的对话总结不再用它，用过它的总结会撤下。</string>
     <string name="exclude_from_summaries_failed">没能撤下，请重试</string>
     <string name="excluded_from_summaries">已撤下，不参与总结</string>
-    <string name="recording_consent">录音前，请征得在场人员同意。</string>
+    <string name="recording_consent">开始录音前，请征得在场人员同意。</string>
     <string name="summary_provider">提供商</string>
     <string name="summary_custom_provider">OpenAI 兼容接口</string>
     <string name="summary_workspace_id">业务空间 ID</string>
@@ -817,6 +828,13 @@
     <string name="screen_text_expired">屏幕文字只保留 2 天，应用、标题和时长仍在。</string>
     <string name="copy_conversation">复制整场对话</string>
     <string name="share_conversation">分享对话</string>
+    <string name="find_conversation">在这场对话中查找</string>
+    <string name="find_prompt">查找</string>
+    <string name="find_close">关闭查找</string>
+    <string name="find_previous">上一处</string>
+    <string name="find_next">下一处</string>
+    <string name="find_match">第 %1$s 处，共 %2$s 处</string>
+    <string name="share_preview_done">完成</string>
     <string name="share_preview">分享预览</string>
     <string name="conversation_jump_time">按时间跳转</string>
     <string name="share_summary_only">仅摘要</string>

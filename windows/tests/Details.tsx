@@ -10,10 +10,15 @@ import type { DayView, HistoryGroups, HistoryRecord } from "../src/backendTypes"
 const sample = fixture(new URLSearchParams("mock=detailed-multiple-devices&lang=zh"));
 const today = toDayKey();
 let fail = false,
+  incomplete = false,
   longOverview = false;
 const bridge = testHost("detailed-multiple-devices", {
   hub_request: async (args) => {
     const path = String(args.path);
+    if (incomplete && path === "/v1/history/segments") {
+      incomplete = false;
+      return { status: 200, body: { segments: [] } };
+    }
     if (fail && path === "/v1/history/segments") {
       fail = false;
       return { status: 503, body: null };
@@ -59,6 +64,7 @@ function Demo() {
         "alt+1": () => {
           fail = true;
         },
+        "alt+5": () => { incomplete = true; },
         "alt+2": () => location({ day: today, record: "today-seed" }),
         "alt+4": () => {
           longOverview = true;

@@ -93,7 +93,13 @@ struct TimelineRecordingPair {
   }
 
   static func rows(_ input: [Conversation]) -> [TimelineEntry] {
-    let talks = input.sorted { $0.start > $1.start }
+    // Daybook normally supplies this order. A phone-only day cannot form a
+    // phone/watch pair, even when the start times overlap.
+    var talks = input
+    if input.indices.dropFirst().contains(where: { input[$0 - 1].start < input[$0].start }) {
+      talks.sort { $0.start > $1.start }
+    }
+    guard talks.contains(where: { $0.watchRecording != nil }) else { return talks.map(TimelineEntry.recording) }
     var matches = [Int: [Match]]()
     let minimum = TimelineRecordingSpeech.minimumOverlap
     // Look only inside ranges with overlapping recordings. A normal day

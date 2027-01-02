@@ -2,6 +2,7 @@
 paths:
   - "hub/src/media/**"
   - "collector/Sources/**/Media*.swift"
+  - "windows/src/media/**"
   - "android/app/src/main/java/top/jinso/tacit/media/**"
   - "ios/Tacit/Media*.swift"
   - "collector/Sources/Collector/AXReader.swift"

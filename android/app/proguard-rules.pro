@@ -22,3 +22,6 @@
 -dontwarn org.tukaani.xz.MemoryLimitException
 -dontwarn org.tukaani.xz.SingleXZInputStream
 -dontwarn org.tukaani.xz.XZInputStream
+
+# libnsh resolves the platform binding by Java class and method names.
+-keep class com.longbridge.nsh.** { *; }

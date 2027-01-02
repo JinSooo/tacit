@@ -33,6 +33,9 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.rememberTextMeasurer
@@ -120,7 +123,7 @@ import java.util.concurrent.CompletableFuture
     notify: (String) -> Unit,
     offerUndo: (String, suspend () -> Unit) -> Unit,
     onOpenSettings: (String?) -> Unit,
-    onOpenSearch: () -> Unit,
+    onOpenSearch: (ask: Boolean) -> Unit,
     onConversation: (List<HistoryRecord>) -> Unit,
     localDays: LocalConversationDays,
     timeline: Map<LocalDate, LocalTimelineDay>,
@@ -149,7 +152,7 @@ import java.util.concurrent.CompletableFuture
     val recorded = reading.recorded
     // 展开的零碎内容只留当天的，换天后收起。
     LaunchedEffect(day) { reading.openFolds = reading.openFolds.filterTo(HashSet()) { it.startsWith("$day|") } }
-    val loaded = recorded != null
+    val loaded = recorded != null && localDays.ready(day)
     val rows = recorded?.rows.orEmpty()
     val localRoots = recorded?.localRootIds.orEmpty()
     val mixedRoots = remember(timeline, localRoots) { mixedActivityRoots(timeline.values, localRoots) }
@@ -293,9 +296,9 @@ import java.util.concurrent.CompletableFuture
     var listScrolled by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxSize()) {
         // The date bar stays put while the day below changes.
-        Box(Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp, top = 8.dp)) {
+        Box(Modifier.fillMaxWidth().padding(start = MobileLayout.gutter.dp, end = MobileLayout.trailing.dp, top = 2.dp, bottom = 2.dp)) {
             TimelineDateBar(day, today, devices, activeDevice, onDevice = { selectedDevice = it },
-                onDate = { showDatePicker = true }, onSearch = onOpenSearch, onSettings = { onOpenSettings(null) },
+                onDate = { showDatePicker = true }, onSearch = { onOpenSearch(false) }, onAsk = { onOpenSearch(true) }, onSettings = { onOpenSettings(null) },
                 earlier = earlier, later = later, onImport = pickMedia, onDay = onDay)
         }
         // Text scrolling up under the date bar fades into the paper instead of being cut mid-line.
@@ -339,10 +342,19 @@ import java.util.concurrent.CompletableFuture
                 remember(localDays, day, timeline, localRoots, visibleDevice, phone, zone) { localDays.groupsFor(day, timeline, localRoots, visibleDevice, phone, zone) }
             val entries = remember(groups) { groups.flatMap { it.members } }
             val presence = remember(entries, day, zone) { dayActivity(entries, day, zone) }
-            val starts = remember(groups) { groups.map { it.start } }
+            val lines = remember(groups, reading.openFolds, day, zone) { timelineLines(groups, reading.openFolds, day, zone) }
+            val anchors = remember(lines) { timelineAnchors(lines) }
+            val jump = rememberSaveable(listState, saver = TimelineJump.saver) { TimelineJump() }
+            val selectedRow = jump.key
+            val runs = remember(lines, selectedRow) {
+                // Keep the destination at a real lazy item boundary so reflowing
+                // earlier NSH blocks cannot push the selected row offscreen.
+                timelineReaderRuns(lines, selectedRow)
+            }
+            jump.Land(listState, runs, reduceMotion)
             val withOwnWords = remember(localDays, timeline, visibleDevice) { localDays.withOwnWords(timeline, visibleDevice) }
             LazyColumn(Modifier.fillMaxSize().background(tacitColors.paper), state = listState,
-                contentPadding = PaddingValues(start = 20.dp, end = 8.dp, bottom = 32.dp)) {
+                contentPadding = PaddingValues(start = MobileLayout.gutter.dp, end = 8.dp, bottom = 32.dp)) {
         // The list holds on to its first row, so without this the overview would arrive out of sight above a notice.
         item(key = "top") { Spacer(Modifier.height(1.dp)) }
         if (visibleDevice != null) item(key = "device") {
@@ -379,7 +391,7 @@ import java.util.concurrent.CompletableFuture
             }
         }
         if (notice != null) item(key = "notice") {
-            Box(Modifier.padding(end = 12.dp, top = 8.dp)) {
+            Box(Modifier.padding(end = 12.dp, top = 12.dp)) {
                 when (notice) {
                     is RecordingNotice.Expiring -> ExpiringRecordingNotice(
                         notice.recording, state.modelsReady, busy, onOpenSettings,
@@ -406,7 +418,7 @@ import java.util.concurrent.CompletableFuture
                         val route = notice.route
                         val readFailed = state.message == R.string.recording_read_interrupted
                         when {
-                            notice.start -> RecordingStartAction(notice, state, !busy, startRecording,
+                            notice.start -> RecordingStartAction(notice, state, !busy, startRecording, introduction = introduction,
                                 report = if (readFailed) { { ReportAction(reportRecording) } } else null,
                             )
                             route != null && readFailed -> Row(verticalAlignment = Alignment.CenterVertically) {
@@ -458,9 +470,6 @@ import java.util.concurrent.CompletableFuture
                 OverviewText(overview, overviewWrite?.takeIf { overviewInViewport && !it.finished },
                     Modifier.padding(top = 8.dp, end = 12.dp, bottom = 12.dp))
             }
-        }
-        if (presence.all.isNotEmpty()) item(key = "activity-strip") {
-            DayActivityStrip(presence, day, zone, Modifier.padding(top = 8.dp, end = 12.dp, bottom = 12.dp), starts)
         }
         if (candidate != null) item(key = "voice-${candidate.id}") {
                     Column(Modifier.padding(top = 12.dp, end = 12.dp)) {
@@ -526,19 +535,36 @@ import java.util.concurrent.CompletableFuture
             }
         }
         val hasEditableActivity = cleanup == null && entries.any { it.editableActivity(localRoots, mixedRoots) != null }
-        val lines = timelineLines(groups, reading.openFolds, day, zone)
+        // This is the last optional header. Resolve its live index on a jump:
+        // syncing, permission notices and device filters all change the prefix.
+        if (presence.all.isNotEmpty() || anchors.size > 1) item(key = TIMELINE_RULER) {
+            DayActivityStrip(presence, day, zone, Modifier.padding(top = 12.dp, end = 12.dp),
+                anchors, onJump = jump::select)
+        }
         // 编辑提示放在第一段普通内容下面，不放在折叠行或专注块下。
         val hintKey = lines.firstOrNull { line ->
             line is TimelineLine.Row && !line.focus && line.entry !is PhoneTimelineEntry.Imported &&
                 (line.entry as? PhoneTimelineEntry.Local)?.row?.records?.isEmpty() != true
         }?.key
-        lines.forEach { line ->
-            item(key = line.key) {
+        // One lazy interval for the day. A separate item closure for every
+        // group keeps thousands of captures alive even when offscreen.
+        items(count = runs.size, key = { runs[it].first().key }) { position ->
+            val run = runs[position]
+            val usingReader = run.first().readerEligible()
+            val showHint = editHints.shouldShow(EditHints.Kind.TIMELINE, hasEditableActivity)
+            val firstKey = run.first().key
+            val rowInViewport by remember(listState, firstKey) {
+                derivedStateOf { listState.layoutInfo.visibleItemsInfo.any { it.key == firstKey } }
+            }
+            val models = if (usingReader) run.map { line ->
+                val scene = ((line as TimelineLine.Row).entry as PhoneTimelineEntry.Local).row
+                recordingPreview(scene, recorded?.summaries?.get(scene.key), recorded?.activityDescriptions?.get(scene.key),
+                    dayTimeline != null, if (showHint && line.key == hintKey) strings.text(R.string.timeline_edit_hint) else null)
+            } else emptyList()
+            val render: @Composable (Int, Dp?) -> Unit = { index, height ->
+                val line = run[index]
                 val entry = (line as? TimelineLine.Row)?.entry
                 val summary = (entry as? PhoneTimelineEntry.Local)?.row?.key?.let { recorded?.summaries?.get(it) }
-                val rowInViewport by remember(listState, line.key) {
-                    derivedStateOf { listState.layoutInfo.visibleItemsInfo.any { it.key == line.key } }
-                }
                 val visible = dayVisible && rowInViewport
                 val member = (line as? TimelineLine.Row)?.member == true
                 // Keep disclosures and editing hints in the same reading column
@@ -563,7 +589,6 @@ import java.util.concurrent.CompletableFuture
                         reading.media = MediaTarget(entry.files.first().id)
                     }
                     entry is PhoneTimelineEntry.Local -> RecordedConversation(
-                        // 和其他来源的段混排时才标手机录音图标；只有本机录音时不用强调。
                         entry.row, summary, { records ->
                             if (records.isNotEmpty()) onConversation(records) else {
                                 sheetMessage = null
@@ -575,12 +600,21 @@ import java.util.concurrent.CompletableFuture
                         description = recorded?.activityDescriptions?.get(entry.row.key),
                         target = entry.editableActivity(localRoots, mixedRoots),
                         actions = activityActions, member = member, note = note,
+                        preview = models.getOrNull(index), rowHeight = height,
+                        onHint = if (showHint && line.key == hintKey && dayVisible) {
+                            { editHints.recordAppearance(EditHints.Kind.TIMELINE, true) }
+                        } else null,
                     )
                     entry is PhoneTimelineEntry.Shared -> ProjectedTimelineRow(
                         entry.segment.item, Modifier, visible, dim = (line as TimelineLine.Row).dim,
                         member = member, segment = entry.segment, usesGroupHeading = line.groupHeadingKey != null, note = note,
                     ) { onTimelineItem(entry, entry.start.atZone(zone).toLocalDate(), visibleDevice, line.groupHeadingKey) }
                 }
+            }
+            // The native fallback already reserves the trailing gutter.
+            Box(Modifier.markTimelineDestination(jump, firstKey)) {
+                if (usingReader) ReaderBlock(models, endPadding = 12.dp, item = render)
+                else render(0, null)
             }
         }
         val untranscribed = untranscribedByDay[day].orEmpty().filterNot { it.conversationId in withOwnWords }
@@ -780,19 +814,23 @@ internal fun TimelineDayContent(
 internal fun TimelineDateBar(
     day: LocalDate, today: LocalDate, devices: List<String>, selected: String?,
     onDevice: (String?) -> Unit, onDate: () -> Unit, onSearch: () -> Unit, onSettings: () -> Unit,
-    earlier: LocalDate?, later: LocalDate?, onImport: (() -> Unit)? = null, onDay: (LocalDate) -> Unit,
+    earlier: LocalDate?, later: LocalDate?, onImport: (() -> Unit)? = null, onAsk: (() -> Unit)? = null,
+    onDay: (LocalDate) -> Unit,
 ) {
     val strings = uiStrings()
     val tools: @Composable () -> Unit = {
         if (onImport != null) IconButton(onClick = onImport) {
-            Icon(PhIcons.Import, strings.text(R.string.media_import), tint = tacitColors.muted)
+            Icon(PhIcons.Add, strings.text(R.string.media_import), Modifier.size(20.dp), tint = tacitColors.ink)
+        }
+        if (onAsk != null) IconButton(onClick = onAsk) {
+            Icon(PhIcons.Ask, strings.text(R.string.ask_records), Modifier.size(21.dp), tint = tacitColors.ink)
         }
         if (devices.size > 1) DeviceFilter(devices, selected, onDevice)
         IconButton(onClick = onSearch) {
-            Icon(PhIcons.Search, strings.text(R.string.search), tint = tacitColors.muted)
+            Icon(PhIcons.Search, strings.text(R.string.search), Modifier.size(22.dp), tint = tacitColors.ink)
         }
         IconButton(onClick = onSettings) {
-            Icon(PhIcons.Settings, strings.text(R.string.settings), tint = tacitColors.muted)
+            Icon(PhIcons.Settings, strings.text(R.string.settings), Modifier.size(23.dp), tint = tacitColors.ink)
         }
     }
     val measure = rememberTextMeasurer()
@@ -845,9 +883,12 @@ internal fun TimelineDateBar(
         // even if absent, so moving across days or years never shifts an arrow under a finger.
         // Compose rounds each target and each padding edge separately. At 420 dpi,
         // two 4 dp edges occupy 22 px, one more than a single 8 dp reservation.
+        val hasNavigation = day != today || earlier != null || later != null
         val controlsPx = with(LocalDensity.current) {
-            val target = 48.dp.roundToPx()
-            (if (onImport != null) 3 else 2) * target + maxOf(target, todayWidth + 2 * todayPadding.roundToPx())
+            val target = MobileLayout.control.dp.roundToPx()
+            val top = (2 + listOfNotNull(onImport, onAsk).size + if (hasNavigation || devices.size > 1) 1 else 0) * target
+            val second = 2 * target + maxOf(target, todayWidth + 2 * todayPadding.roundToPx())
+            if (hasNavigation) maxOf(top, second) else top
         }
         val width = with(LocalDensity.current) { constraints.maxWidth - 16.dp.roundToPx() - 4.dp.roundToPx() }
         val besideTools = width - controlsPx
@@ -857,15 +898,28 @@ internal fun TimelineDateBar(
         // single hierarchy for every month so that a longer date never moves the arrows.
         val narrow = monthWidth > width
         val dateStyle = if (narrow) dayTitleStyle.copy(fontSize = 18.sp, lineHeight = 26.sp) else dayTitleStyle
+        val inlineNote = !hasNavigation
+        val separateYear = compact && hasNavigation
+        // Accessibility scaling is nonlinear. Summing nominal sp line
+        // heights misses font metrics and pixel rounding in the two Text nodes.
+        val measuredHeight = remember(measure, dateStyle, monthDay, withYear, compact, separateYear, narrow) {
+            fun height(pattern: DateTimeFormatter) = measure.measure(
+                dayLabel(today.withMonth(12).withDayOfMonth(28).format(pattern), zh, narrow),
+                dateStyle, softWrap = false).size.height
+            val dateHeight = if (compact) height(monthDay) else maxOf(height(monthDay), height(withYear))
+            val yearHeight = if (separateYear)
+                measure.measure(today.year.toString(), clockStyle, softWrap = false).size.height else 0
+            dateHeight + yearHeight
+        }
         val minHeight = with(LocalDensity.current) {
-            dateStyle.lineHeight.toDp() + if (compact && !stacked) clockStyle.lineHeight.toDp() else 0.dp
+            if (inlineNote) maxOf(58.dp, measuredHeight.toDp()) else measuredHeight.toDp()
         }
         val title: @Composable (Modifier) -> Unit = { slot ->
             Column(slot.heightIn(min = maxOf(48.dp, minHeight)).clip(MaterialTheme.shapes.small)
                 .clickable(role = Role.Button, onClickLabel = strings.text(R.string.select_date), onClick = onDate)
                 .semantics { heading(); contentDescription = if (zh) full.replace(" ", "") else full },
                 verticalArrangement = Arrangement.Center) {
-                if (compact && !stacked && otherYear) Text(day.year.toString(), Modifier.clearAndSetSemantics {},
+                if (separateYear && otherYear) Text(day.year.toString(), Modifier.clearAndSetSemantics {},
                     style = clockStyle, color = tacitColors.muted)
                 Row(Modifier.clearAndSetSemantics {}, verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -874,27 +928,19 @@ internal fun TimelineDateBar(
                         val pattern = if (!compact && date.year != today.year) withYear else monthDay
                         Text(dayLabel(date.format(pattern), zh, narrow), style = dateStyle, color = tacitColors.ink)
                     }
-                    Icon(PhIcons.Down, null, Modifier.size(16.dp), tint = tacitColors.muted)
+                    Icon(PhIcons.Down, null, Modifier.size(13.dp), tint = tacitColors.muted)
+                }
+                if (inlineNote) {
+                    Spacer(Modifier.height(3.dp))
+                    note()
                 }
             }
         }
         if (stacked) Column {
             title(Modifier.fillMaxWidth())
-            val hasNavigation = day != today || earlier != null || later != null
-            val yearStyle = if (narrow) clockStyle.copy(fontSize = 12.sp) else clockStyle
-            val toolsHeight = if (compact && hasNavigation) {
-                val year = measure.measure(today.year.toString(), yearStyle, softWrap = false)
-                with(LocalDensity.current) { year.size.height.toDp() }
-            } else 0.dp
-            Row(Modifier.fillMaxWidth().heightIn(min = toolsHeight), verticalAlignment = Alignment.CenterVertically) {
-                // A first day needs no navigation row. Give this space to the consent hint below.
-                Box(Modifier.weight(1f).padding(end = 8.dp)) {
-                    if (!hasNavigation) note()
-                    else if (compact && otherYear) Text(day.year.toString(), Modifier.clearAndSetSemantics {},
-                        style = yearStyle, color = tacitColors.muted)
-                }
-                tools()
-            }
+            // Five 48 dp controls can leave less than one digit for the
+            // year or weekday. Keep both with the full-width date above.
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) { tools() }
             if (hasNavigation) Row(Modifier.fillMaxWidth().heightIn(min = 48.dp),
                 verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.weight(1f).padding(end = 8.dp)) { note() }
@@ -906,7 +952,7 @@ internal fun TimelineDateBar(
                 title(Modifier.weight(1f))
                 Row(Modifier.width(toolsWidth), horizontalArrangement = Arrangement.End) { tools() }
             }
-            Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (hasNavigation) Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.weight(1f)) { note() }
                 Row(Modifier.width(toolsWidth), horizontalArrangement = Arrangement.End,
                     verticalAlignment = Alignment.CenterVertically) { navigation() }
@@ -1146,9 +1192,13 @@ internal fun RecordingModelNotice(
 @Composable
 internal fun RecordingStartAction(
     notice: RecordingNotice.Problem, state: AudioState, enabled: Boolean, onClick: () -> Unit,
-    report: (@Composable () -> Unit)? = null,
+    report: (@Composable () -> Unit)? = null, introduction: Boolean = false,
 ) {
     val strings = uiStrings()
+    if (state.message == null && state.stopWarning == null && report == null) {
+        RecordingPrompt(notice.text, enabled, onClick, introduction)
+        return
+    }
     NoticeAction(notice.text, strings.text(R.string.recording_consent).takeIf { state.message == null },
         strings.text(R.string.turn_on), enabled, onClick, report)
 }
@@ -1242,12 +1292,11 @@ internal fun NoticeText(text: String, pause: State<Float>?) {
 private fun dayLabel(date: String, zh: Boolean, narrow: Boolean = false): AnnotatedString {
     if (!zh) return AnnotatedString(date)
     val unit = SpanStyle(fontSize = if (narrow) 12.sp else 20.sp, fontWeight = FontWeight.Medium)
-    val space = SpanStyle(fontSize = 12.sp)
     return buildAnnotatedString {
         date.forEach { c ->
             when {
                 c.isDigit() -> append(c)
-                c == ' ' -> if (!narrow) withStyle(space) { append(c) }
+                c == ' ' -> Unit
                 else -> withStyle(unit) { append(c) }
             }
         }
@@ -1267,17 +1316,18 @@ internal fun TimelineDayNote(day: LocalDate, today: LocalDate) {
     }
     val full = which?.let { strings.text(R.string.day_heading_note, it, weekday) } ?: weekday
     val measure = rememberTextMeasurer()
-    val style = MaterialTheme.typography.bodySmall
+    val visible = which?.let { "$it · $weekday" } ?: weekday
+    val style = MaterialTheme.typography.bodySmall.copy(fontSize = 15.sp, lineHeight = 20.sp)
     BoxWithConstraints {
         // Keep the arrow row steady even when “Yesterday” no longer fits at large text sizes.
         fun fits(label: String) = measure.measure(label, style, softWrap = false).size.width <= constraints.maxWidth
         val label = when {
-            fits(full) -> full
+            fits(visible) -> visible
             which != null && fits(which) -> which
             else -> day.dayOfWeek.getDisplayName(TextStyle.SHORT, locale).takeIf(::fits)
                 ?: day.dayOfWeek.getDisplayName(TextStyle.NARROW, locale)
         }
-        Caption(label, Modifier.clearAndSetSemantics { contentDescription = full })
+        Text(label, Modifier.clearAndSetSemantics { contentDescription = full }, style = style, color = tacitColors.muted)
     }
 }
 
@@ -1452,11 +1502,46 @@ internal fun UntranscribedAction(count: Int, hasText: Boolean, modifier: Modifie
     }
 }
 
+// Short timeline entries can share a surface across a phone viewport. Keep
+// search and long passages on their own smaller prefetch budget.
+internal fun timelineReaderRuns(lines: List<TimelineLine>, selected: String?) =
+    readerRuns(lines, window = 10) { it.readerEligible() && (selected == null || it.key != selected) }
+
+private fun TimelineLine.readerEligible(): Boolean {
+    if (this !is TimelineLine.Row || member) return false
+    val scene = (entry as? PhoneTimelineEntry.Local)?.row ?: return false
+    return scene.callWarning == null && !scene.private
+}
+
+@Composable
+private fun recordingPreview(
+    scene: AudioConversationRow, summary: ConversationSummary?, description: String?, source: Boolean, hint: String?,
+): ReaderRow {
+    val format = uiFormat()
+    val (from, to) = format.readingTimes(Instant.ofEpochMilli(scene.start), Instant.ofEpochMilli(scene.end))
+    val title = summary?.title ?: (description ?: rememberedExcerpt(scene)).ifBlank { format.conversationTitle(scene.private) }
+    val detail = summary?.let { description ?: it.summary }
+    val label = listOfNotNull(if (to == null) from else "$from–$to",
+        if (summary == null) uiStrings().text(R.string.timeline_draft) else null,
+        if (source) format.sourceName(AUDIO_SOURCE) else uiStrings().text(R.string.recording), title, detail, hint).joinToString(", ")
+    return ReaderRow("entry", title, from, to, detail = detail, byline = hint, label = label,
+        draft = summary == null, subdued = scene.records.isEmpty(), sources = listOf(if (source) AUDIO_SOURCE else "recording"),
+        lines = if (summary != null) MobileLayout.titleLines else timelinePreviewLines(normal = 3))
+}
+
+private fun recordingExcerpt(scene: AudioConversationRow): String =
+    if (scene.records.isEmpty()) scene.untranscribedInfo?.ownWords.orEmpty().excerpt() else telltaleSentence(scene.records)
+
+@Composable
+private fun rememberedExcerpt(scene: AudioConversationRow): String =
+    remember(scene.records, scene.untranscribedInfo?.ownWords) { recordingExcerpt(scene) }
+
 @Composable
 internal fun RecordedConversation(
     scene: AudioConversationRow, summary: ConversationSummary?, onConversation: (List<HistoryRecord>) -> Unit,
     modifier: Modifier, showsSource: Boolean, visible: Boolean, description: String?,
     target: LocalActivityTarget?, actions: LocalActivityMenuActions, member: Boolean = false,
+    preview: ReaderRow? = null, rowHeight: Dp? = null, onHint: (() -> Unit)? = null,
     note: @Composable () -> Unit = {},
 ) {
     val format = uiFormat()
@@ -1464,12 +1549,7 @@ internal fun RecordedConversation(
     val records = scene.records
     // Only the user's own words so far: shown faint until the whole conversation is transcribed.
     val ownWords = records.isEmpty()
-    val draftExcerpt = when {
-        summary != null -> ""
-        ownWords -> scene.untranscribedInfo?.ownWords.orEmpty().excerpt()
-        else -> telltaleSentence(records)
-    }
-    val title = summary?.title ?: (description ?: draftExcerpt).ifBlank { format.conversationTitle(scene.private) }
+    val title = preview?.text ?: summary?.title ?: (description ?: rememberedExcerpt(scene)).ifBlank { format.conversationTitle(scene.private) }
     val text = summary?.let { description ?: it.summary }
     val blocked = actions.explainBlockedEdit
     var menu by remember(target, blocked != null) { mutableStateOf(false) }
@@ -1487,28 +1567,46 @@ internal fun RecordedConversation(
             onLongClick = openMenu,
         )
     Box {
-        val (from, to) = format.readingTimes(Instant.ofEpochMilli(scene.start), Instant.ofEpochMilli(scene.end))
-        TimelineReadingRow(from, to, summary == null, visible, modifier.then(interaction),
-            sources = if (showsSource) listOf(AUDIO_SOURCE) else emptyList(), private = scene.private, member = member,
-        ) { badges ->
-            DraftTextSwap(title, text, summary == null, visible) { title, text, titleLayer, descriptionLayer ->
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    TimelineHeadline(badges) {
-                        Text(title, titleLayer, style = if (member) MaterialTheme.typography.titleSmall else timelineTitleStyle,
-                            color = if (ownWords) tacitColors.muted else tacitColors.ink,
-                            maxLines = if (summary == null) timelinePreviewLines(member, 4) else Int.MAX_VALUE, overflow = TextOverflow.Ellipsis)
-                    }
-                    if (!text.isNullOrBlank()) ReadingText(text, descriptionLayer, style = timelineSummaryStyle,
-                        maxLines = timelinePreviewLines(member), overflow = TextOverflow.Ellipsis)
+        if (preview != null && rowHeight != null) {
+            val hint = if (onHint == null) Modifier else Modifier.onGloballyPositioned {
+                if (!it.boundsInWindow().isEmpty) onHint()
+            }
+            Spacer(modifier.then(interaction).fillMaxWidth().height(rowHeight).then(hint)
+                .semantics { contentDescription = preview.label.orEmpty() })
+        } else {
+            val (from, to) = if (preview?.time != null) preview.time to preview.until
+                else format.readingTimes(Instant.ofEpochMilli(scene.start), Instant.ofEpochMilli(scene.end))
+            // When NSH cannot lay out a local entry, keep the same waveform
+            // in the headline. Mixed timelines already have a phone source.
+            val wave: (@Composable () -> Unit)? = if (preview == null || showsSource) null else {
+                {
+                    Icon(painterResource(R.drawable.src_wave), strings.text(R.string.recording),
+                        Modifier.size(17.dp), tint = tacitColors.muted)
                 }
             }
-            scene.callWarning?.let { Caption(strings.text(it.message), color = tacitColors.attention) }
-            note()
+            TimelineReadingRow(from, to, summary == null, visible, modifier.then(interaction),
+                sources = if (showsSource) listOf(AUDIO_SOURCE) else emptyList(), private = scene.private, member = member,
+                trailing = wave,
+            ) { badges ->
+                DraftTextSwap(title, text, summary == null, visible) { title, text, titleLayer, descriptionLayer ->
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        TimelineHeadline(badges) {
+                            Text(title, titleLayer, style = if (member) MaterialTheme.typography.titleSmall else timelineTitleStyle,
+                                color = if (ownWords) tacitColors.muted else tacitColors.ink,
+                                maxLines = if (summary == null) timelinePreviewLines(member, 4) else Int.MAX_VALUE, overflow = TextOverflow.Ellipsis)
+                        }
+                        if (!text.isNullOrBlank()) ReadingText(text, descriptionLayer, style = timelineSummaryStyle,
+                            maxLines = timelinePreviewLines(member), overflow = TextOverflow.Ellipsis)
+                    }
+                }
+                scene.callWarning?.let { Caption(strings.text(it.message), color = tacitColors.attention) }
+                note()
+            }
         }
         if (target != null && blocked == null) TacitMenu(expanded = menu, onDismissRequest = { menu = false }) {
             DropdownMenuItem(text = { Text(strings.text(R.string.activity_rewrite)) }, onClick = {
                 menu = false
-                actions.rewrite(target, description ?: summary?.summary ?: draftExcerpt)
+                actions.rewrite(target, description ?: summary?.summary ?: recordingExcerpt(scene))
             })
             DropdownMenuItem(text = { Text(strings.text(R.string.activity_delete), color = tacitColors.attention) }, onClick = {
                 menu = false

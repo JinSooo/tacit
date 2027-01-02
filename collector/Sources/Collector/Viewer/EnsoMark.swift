@@ -100,43 +100,6 @@ enum EnsoPen {
   }
 }
 
-/// Echo of the recorded strip on the site. One static trace keeps the mark's
-/// writing gesture legible and never implies that recording has begun.
-struct WelcomeSignal: View {
-  @Environment(\.viewerAccent) private var accent
-
-  var body: some View {
-    Canvas { context, size in
-      context.scaleBy(x: size.width / 320, y: size.height / 68)
-      var trace = Path()
-      for i in 0...100 {
-        let t = CGFloat(i) / 100
-        let point = Self.sample(t)
-        trace.move(to: CGPoint(x: point.x, y: point.y - point.height))
-        trace.addLine(to: CGPoint(x: point.x, y: point.y + point.height))
-      }
-      let tone = GraphicsContext.Shading.linearGradient(
-        Gradient(colors: [accent.opacity(0), accent.opacity(0.32), accent.opacity(0.7), accent, accent.opacity(0.44)]),
-        startPoint: .zero, endPoint: CGPoint(x: 320, y: 0))
-      context.stroke(trace, with: tone, style: StrokeStyle(lineWidth: 1.7, lineCap: .round))
-    }
-    .frame(height: 68)
-    .accessibilityHidden(true)
-    .allowsHitTesting(false)
-  }
-
-  private static func sample(_ t: CGFloat) -> (x: CGFloat, y: CGFloat, height: CGFloat) {
-    func bell(_ center: CGFloat, _ radius: CGFloat) -> CGFloat {
-      let d = (t - center) / radius
-      return exp(-d * d)
-    }
-    let level = 9 * bell(0.23, 0.075) + 15 * bell(0.47, 0.074) + 7 * bell(0.58, 0.046)
-      + 25 * bell(0.78, 0.084) + 12 * bell(0.94, 0.032)
-    let gain = 0.68 + 0.18 * sin(t * 157) + 0.14 * cos(t * 71)
-    return (t * 320, 34 + sin(10 * t - 1.6) * 3, 1.1 + level * gain)
-  }
-}
-
 /// The two beads meet exactly at the first point of the brush. The neck is a pair of
 /// curves in the line between their centres, so this needs no blur or offscreen surface.
 struct InkFusion: Shape {

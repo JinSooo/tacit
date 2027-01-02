@@ -1,3 +1,4 @@
+import { onMac, invoke } from "../bridge";
 import { cleanup, signal } from "nsh";
 import { api } from "../api";
 import { maintenanceErrorText } from "../maintenanceErrors";
@@ -19,7 +20,7 @@ export function KeyBackup() {
     clearTimeout(reset);
     copied.set(false);
     void job.run(
-      async () => api.copySecret(await api.exportKeys()),
+      async () => onMac() ? invoke("mac_copy_keys") : api.copySecret(await api.exportKeys()),
       () => {
         memory.backupKeyHint.set(false);
         copied.set(true);

@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import examples from "../../../schema/fixtures/record-search-hits.json";
 import shorterCases from "../../../schema/fixtures/desktop-search-shorter.json";
-import { searchSnippet as highlightedText } from "./highlight";
+import { searchSnippet as highlightedText } from "../../../packages/tacit-ui/search/highlight";
 import { searchHitRange, searchSnippet, shorterSearchTerms } from "../../../packages/record/search-snippet";
 
 test("expanded replies keep line breaks, indentation and the whole accented character", () => {

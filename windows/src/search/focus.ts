@@ -1,11 +1,12 @@
 import { searchHitRange, type SearchHitRange } from "../../../packages/record/search-snippet";
-import { graphemes } from "./highlight";
+import { graphemes } from "../../../packages/tacit-ui/search/highlight";
 
 
 export interface PassageFocus {
   text: string;
   version: string;
   line?: number;
+  mediaAtMs?: number;
   kind: "query" | "citation";
 }
 
@@ -25,6 +26,8 @@ export function citationRange(quote: string, body: string): SearchHitRange | und
 }
 
 export function passageRange(focus: PassageFocus, body: string): SearchHitRange | undefined {
+  // An imported speech cue has its own clock. A first text occurrence can be a different utterance.
+  if (focus.mediaAtMs !== undefined) return;
   if (focus.kind === "citation") return citationRange(focus.text, body);
   if (focus.line === undefined) return searchHitRange(body, focus.text);
   const lines = [...body.matchAll(/[^\n\r]*(?:\r\n|[\n\r]|$)/g)];

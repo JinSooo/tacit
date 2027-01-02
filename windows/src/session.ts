@@ -11,7 +11,7 @@ import {
   watchPreferences,
 } from "./appearance";
 import type { StatusSnapshot, TimelineFocus } from "./backendTypes";
-import { invoke, listen } from "./bridge";
+import { invoke, listen, onMac } from "./bridge";
 import { toDayKey } from "./dates";
 import { detectLang } from "./i18n";
 import { canDeleteRecentRecords } from "./panel/access";
@@ -45,13 +45,20 @@ export type Route =
   | { page: "recentDeletion"; generation: number }
   | { page: "note"; day: string };
 
-type Link = { page: "day"; date: string; record: string | null } | { page: "task" | "project" | "record"; id: string };
+export type Link = { page: "day"; date: string; record: string | null } | { page: "task" | "project" | "record"; id: string };
 const stack = signal<Route[]>([{ page: "timeline" }]);
 export const route = computed(() => stack().at(-1)!);
 export const content = computed(
   () => stack().findLast((value) => value.page !== "recentDeletion" && value.page !== "week" && value.page !== "note")!,
 );
 export const primary = computed(() => stack()[0] as Primary);
+// Keep the name next to the back arrow in sync with closeSettings,
+// including when the user entered settings from an open original.
+export const settingsOrigin = computed(() => {
+  const routes = stack();
+  const first = routes.findIndex((value) => value.page === "settings");
+  return first > 0 ? routes[first - 1] : primary();
+});
 export const settingsLayers = computed(() => stack().filter((item) => item.page === "settings"));
 export const settingsRoute = computed(() => settingsLayers().at(-1));
 export const canBack = computed(() => stack().length > 1);
@@ -127,7 +134,20 @@ export const withdrawal = signal(0);
 export const searchFocus = signal(0);
 export const notice = signal("");
 export const positions = new Map<string, number>();
+// The embedded Mac window is destroyed on close. Notify its in-memory
+// bookmark at most once per 100 ms, never on every scroll callback.
+export const scrollMark = signal(0);
+let pendingMark = false;
+export function movedReader() {
+  if (!onMac() || pendingMark) return;
+  pendingMark = true;
+  setTimeout(() => {
+    pendingMark = false;
+    scrollMark.update(n => n + 1);
+  }, 100);
+}
 export function rememberOffset(key: string, y: number) {
+  movedReader();
   positions.delete(key);
   if (y > 0) positions.set(key, y);
   if (positions.size > 128) positions.delete(positions.keys().next().value!);
@@ -332,7 +352,15 @@ export function target(value: WindowTarget) {
       return location({ day: toDayKey() });
   }
 }
-function link(value: Link) {
+/** A native URL or menu opened a destination above the current reading day. */
+export function openFromDesktop(page: "task" | "record", id: string) {
+  batch(() => {
+    overlays.set([]);
+    notice.set("");
+    stack.set([{ page: "timeline" }, { page, id }]);
+  });
+}
+export function link(value: Link) {
   if (value.page === "project") select({ page: "project", id: value.id });
   else if (value.page === "day") {
     if (!value.record) detailed.set(false);
@@ -343,12 +371,21 @@ function link(value: Link) {
   }
 }
 
-export function initialize(panel: boolean) {
+export type ReaderStartup = {
+  status: StatusSnapshot;
+  local: LocalSettings & { firstWeekday: number };
+  locked: boolean;
+  openingDay?: boolean;
+};
+
+export function initialize(panel: boolean, startup?: ReaderStartup, openInitial?: () => void) {
   const started = signal(false);
+  const openingDay = !panel && !!startup?.openingDay && !startup.locked;
   let active = true,
     pending = false,
     taking = false;
   async function targets() {
+    if (onMac()) return; // AppKit delivers these as mac-location events.
     pending = true;
     if (taking || !started() || locked()) return;
     taking = true;
@@ -382,16 +419,32 @@ export function initialize(panel: boolean) {
   cleanup(watchPreferences());
   cleanup(api.onStatus(applyStatus));
   if (!panel) {
+    let presenting = openingDay;
+    let occlusion: ReturnType<typeof setTimeout> | undefined;
+    cleanup(() => clearTimeout(occlusion));
     cleanup(listen("window-target", () => void targets()));
     cleanup(
       listen<{ visible: boolean; sessionLocked: boolean; gainedFocus: boolean }>("reader-visibility", (event) => {
+        // AppKit can report the newly ordered window as occluded until
+        // its first frame. Coalesce only that provisional hide for up to
+        // three 60 Hz frames. Lock and every later hide remain immediate.
+        if (presenting && !event.visible && !event.sessionLocked) {
+          occlusion ??= setTimeout(() => {
+            presenting = false;
+            visible.set(false);
+          }, 50);
+          return;
+        }
+        clearTimeout(occlusion);
+        const focused = !presenting && event.gainedFocus;
+        presenting = false;
         const revealed = event.visible && !visible();
         batch(() => {
           visible.set(event.visible);
           if (event.sessionLocked && !locked()) discard(false, true);
           locked.set(event.sessionLocked);
         });
-        if (revealed || (event.visible && event.gainedFocus)) {
+        if (revealed || (event.visible && focused)) {
           refreshDay();
           if (!revealed) readerFocused();
           void refreshStatus();
@@ -423,6 +476,22 @@ export function initialize(panel: boolean) {
     );
     return () => clearInterval(timer);
   });
+  if (startup) {
+    // The Mac host has already read these values. Mount the requested
+    // destination directly, without mounting an intermediate timeline.
+    untracked(() => batch(() => {
+      void loadPreferences();
+      // Only the day's local, already requested projection can start with
+      // the window. Other roots wait for the host to confirm visibility.
+      if (!panel) visible.set(openingDay);
+      locked.set(startup.locked);
+      local.set(startup.local);
+      applyStatus(startup.status);
+      openInitial?.();
+      started.set(true);
+    }));
+    return started;
+  }
   untracked(
     () =>
       void Promise.all([
@@ -434,6 +503,7 @@ export function initialize(panel: boolean) {
         refreshStatus(),
       ]).then(() => {
         if (!active) return;
+        openInitial?.();
         started.set(true);
         if (!panel) void targets();
       }),

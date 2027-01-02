@@ -1,5 +1,6 @@
 import { cleanup, computed, signal, View, Text, windowSize, type PressEvent, type KeyEvent, type ViewRef } from "nsh";
 import { Dialog } from "nsh/base";
+import { onMac } from "../bridge";
 import { scaled } from "../ui/readingSize";
 import { api } from "../api";
 import { palette as c } from "../appearance";
@@ -280,13 +281,23 @@ export function DayTools() {
         icon="caret-left"
         onPress={() => selectDate(shiftDay(day(), -1))}
       />
-      <Button
-        id="day"
-        label={dayTitle(localDay(day()), lang(), todayKey())}
-        tip={formatDayHeader(localDay(day()), lang())}
-        kind="quiet"
-        onPress={(e) => openCalendar(e)}
-      />
+      {onMac() ? (
+        <Button
+          id="day"
+          label={t("今天", "Today")}
+          kind="quiet"
+          disabled={day() >= todayKey()}
+          onPress={() => selectDate(toDayKey())}
+        />
+      ) : (
+        <Button
+          id="day"
+          label={dayTitle(localDay(day()), lang(), todayKey())}
+          tip={formatDayHeader(localDay(day()), lang())}
+          kind="quiet"
+          onPress={(e) => openCalendar(e)}
+        />
+      )}
       <Tool
         label={words(lang()).nextDay}
         id="next-day"
@@ -294,7 +305,7 @@ export function DayTools() {
         disabled={day() >= todayKey()}
         onPress={() => selectDate(shiftDay(day(), 1))}
       />
-      {day() !== todayKey() ? (
+      {!onMac() && day() !== todayKey() ? (
         <Button label={t("今天", "Today")} kind="link" onPress={() => selectDate(toDayKey())} />
       ) : null}
     </Row>

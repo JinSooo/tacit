@@ -24,19 +24,20 @@ export function SourceFinder(p: {
         alignItems: "center",
         paddingLeft: 11,
         paddingRight: 5,
-        height: 38,
+        height: 44,
         gap: 8,
-        backgroundColor: c().field,
+        backgroundColor: c().group,
         borderWidth: 1,
-        borderColor: c().line,
-        borderRadius: 9,
+        borderColor: "transparent",
+        borderRadius: 12,
       }}
-      focusWithinStyle={{ borderColor: c().accent, boxShadow: "0 0 0 3px " + c().accent + "1A" }}
+      focusWithinStyle={{ borderColor: c().border, boxShadow: "0 0 0 1px " + c().wash }}
     >
       <Icon name="magnifying-glass" size={16} color={c().muted} />
       <View style={{ flex: 1 }}>
         <Field
           embedded
+          size={13}
           id="source-query"
           label={p.label}
           value={p.query}

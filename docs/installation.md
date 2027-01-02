@@ -11,6 +11,7 @@ To install the app, follow the [Mac](trial-guide.md), [Windows](windows.md), or 
 | Path | Contents |
 | --- | --- |
 | `Contents/MacOS/Tacit` | Menu bar app and capture |
+| `Contents/Frameworks/libtacit_mac_ui.dylib` | NSH engine and embedded UI bytecode. Background services continue after the window closes. |
 | `Contents/MacOS/ra-audio-worker` | On-device transcription process |
 | `Contents/Helpers/Tacit` | Background runtime (Bun). The build uses an official signed Bun distribution, renames it, and re-signs it with Tacit's certificate while keeping its entitlements. macOS therefore names Tacit in background item alerts. |
 | `Contents/PlugIns/TacitWidget.appex` | Medium and large desktop widgets, signed with the app's certificate |
@@ -42,6 +43,8 @@ If the Background service fails before it starts listening, `hub-startup-error.j
 The first time you enable recording, Tacit uses `cli.ts audio-models` to download the basic speech models (about 280 MB) into `models/` in the data directory. It verifies each file's SHA-256 before moving it into place. See `hub/src/audio-models.ts`. Each file has three identical sources: ModelScope (fast from mainland China), Tacit's own GitHub Release mirror (`models-v1`), and either `sherpa-onnx` on GitHub (VAD, speaker) or Hugging Face (SenseVoice). Tacit first fetches a small piece from each, then downloads from the fastest and moves to the next if one fails or its checksum doesn't match. The ~1 GB `sherpa-onnx` archive on GitHub is the last resort. The recording status shows the reason for a failed download. Tacit retries when recording next starts, after a 60-second wait.
 
 ## Install from source
+
+Source builds need the Xcode command-line tools, Bun, and Rust. Build with `cd collector && ./swift.sh build`. The first build prepares the UI dependencies and pinned NSH toolchain. Run `./swift.sh test` to test. The packaged app requires no developer tools.
 
 `./install.sh` prepares the inference libraries using `scripts/fetch-audio-lib.sh`, builds the Web view, builds and signs the app, installs it in Applications, and runs the same `setup` command. It also opens the menu bar app. Before an upgrade, the script checks the signature and saves the existing bundle, LaunchAgents, and capture configuration in `install-rollback` in the data directory.
 

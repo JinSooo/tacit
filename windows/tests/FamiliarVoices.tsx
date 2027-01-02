@@ -2,7 +2,7 @@ import "unicode-segmenter/intl-polyfill";
 import { cleanup, host as engine, keymap, mount, signal, Text, View } from "nsh";
 import { testHost } from "./fixture";
 import { connect } from "../src/bridge";
-import { initialize, overlays, present, settings, settingsRoute, status } from "../src/session";
+import { initialize, local, overlays, present, settings, settingsRoute, status } from "../src/session";
 import { LineEditor } from "../src/record/LineEditor";
 import { SettingsPage } from "../src/settings/SettingsPage";
 import { originalRows } from "../src/record/transcript";
@@ -17,7 +17,7 @@ const record = {
   participant_aliases: params.named ? [{ participant: "3", name: "荷花", alias_revision: "assigned" }] : [],
 };
 const opening: HistoryRecord = {
-  ...record, title: "花园", source: "windows.audio", sensitivity: params.private ? "private" : "normal",
+  ...record, title: "花园", source: params.mac ? "mac.audio" : "windows.audio", sensitivity: params.private ? "private" : "normal",
 };
 const trace = signal(""), calls = signal(0), teaches = signal(0);
 let rows = params.many ? [
@@ -28,7 +28,6 @@ let rows = params.many ? [
 let failed = false;
 let unavailable = !!params.unavailable;
 const host = testHost("timeline", {
-  settings_local: () => ({ version: "0.1.0", port: 47823, language: params.english ? "en" : "zh" }),
   voice_review: ({ id, revision, line, compare }) => {
     if (id !== "garden" || revision !== id || line !== 0) throw Error("invalid line");
     return params.short ? null : { seconds: 8, saved: false, canBrowse: rows.length > 1,
@@ -67,7 +66,7 @@ const host = testHost("timeline", {
     return { status: 404, body: null };
   },
 });
-connect(host.transport);
+connect({ ...host.transport, params });
 
 function App() {
   cleanup(keymap.bind({
@@ -76,7 +75,9 @@ function App() {
     "alt+v": () => status.update(s => s && { ...s, hub: { state: "starting" } }),
     "alt+g": () => status.update(s => s && { ...s, hub: { state: "running" } }),
   }));
-  const ready = initialize(false);
+  const ready = initialize(false, undefined, () => {
+    if (params.english) local.update(s => s && { ...s, language: "en" });
+  });
   return (
     <View style={{ flex: 1, padding: 24 }}>
       {ready() ? <>

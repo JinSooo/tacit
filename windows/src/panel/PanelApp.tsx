@@ -1,7 +1,8 @@
-import { cleanup, computed, effect, keymap, Scroll, signal, Text, View } from "nsh";
+import { ActivityBand } from "../../../packages/tacit-ui/components/ActivityBand";
+import { cleanup, computed, effect, keymap, Scroll, signal, Text, token, View } from "nsh";
 import { api } from "../api";
 import { palette as c } from "../appearance";
-import { invoke, listen } from "../bridge";
+import { invoke, listen, onMac } from "../bridge";
 import { CaptureFooter } from "../CaptureFooter";
 import { pairingExpired } from "../captureStatus";
 import { dayTitle, formatDayHeader, localDay, toDayKey } from "../dates";
@@ -11,7 +12,7 @@ import { confirmCutWithdrawal } from "../segment-delete/withdrawal";
 import { failed, lang, offline, ready, remote, status, t } from "../session";
 import { unionRanges } from "../timeRanges";
 import { overviewText } from "../timeline/week";
-import { Button, Hint, Label, Row, Space, Tool } from "../ui/Controls";
+import { Button, headingWeight, Hint, Label, Row, Space, Tool } from "../ui/Controls";
 import { words } from "../words";
 import { activeDuration, activitySpans, hour, latestActivity, recentActivity } from "./model";
 import { mergePanelReads, routeKey, started, type Snapshot } from "./reads";
@@ -165,7 +166,7 @@ export function PanelApp() {
       <View
         testID="tray-panel"
         onLayout={(e) => fit(e.bounds.size.height)}
-        style={{ paddingHorizontal: 20, paddingTop: 16, paddingBottom: 8, gap: 16, backgroundColor: c().bg }}
+        style={{ paddingHorizontal: 16, paddingTop: 16, paddingBottom: 8, gap: 16 }}
       >
         <CaptureFooter panel open={open} reads={data().reads} />
         {pairingExpired(status()?.remote) ? (
@@ -185,25 +186,16 @@ export function PanelApp() {
               onPress={timeline}
               style={{ gap: 12, padding: 8, margin: -8, borderRadius: 8 }}
               focusVisibleStyle={{ outlineWidth: 2, outlineColor: c().accent }}
-              hoverStyle={{ backgroundColor: c().hover }}
+              hoverStyle={{ backgroundColor: c().wash }}
             >
-              <View style={{ gap: 8 }}>
-                <Label size={21} bold>
-                  {formatDayHeader(new Date(data().now), lang())}
-                </Label>
-                {overview() ? (
-                  <Text
-                    style={{
-                      fontSize: 15,
-                      lineHeight: 24,
-                      color: c().body,
-                      numberOfLines: 3,
-                    }}
-                  >
-                    {overview()}
-                  </Text>
-                ) : null}
-              </View>
+              {overview() ? (
+                <View style={{ gap: 8 }}>
+                  <Label size={17} bold>
+                    {formatDayHeader(new Date(data().now), lang())}
+                  </Label>
+                  <Text style={{ fontSize: 15, lineHeight: 24, color: c().body, numberOfLines: 3 }}>{overview()}</Text>
+                </View>
+              ) : null}
               {data().currentError ? (
                 <View>
                   <Hint danger>{current() ? l().currentStale : l().currentError}</Hint>
@@ -213,15 +205,26 @@ export function PanelApp() {
               {data().timeline?.failed ? <Hint danger>{l().failed}</Hint> : null}
               {current() ? (
                 <View style={{ gap: 4 }}>
-                  <Label bold size={17} lines={2}>
+                  <Text
+                    style={{
+                      fontFamily: token("font-serif"),
+                      fontSize: 17,
+                      fontWeight: headingWeight(),
+                      lineHeight: 28,
+                      color: c().ink,
+                      numberOfLines: 2,
+                    }}
+                  >
                     {current()?.title}
-                  </Label>
+                  </Text>
                   {current()?.description ? (
-                    <Label tone="body" size={14} lines={3}>
+                    <Label tone="body" size={13} lines={3}>
                       {current()?.description}
                     </Label>
                   ) : null}
-                  <Label tone="muted">{currentTime()}</Label>
+                  <Label size={12} tone="muted">
+                    {currentTime()}
+                  </Label>
                 </View>
               ) : empty() ? (
                 <Hint>{l().noCurrent}</Hint>
@@ -232,25 +235,21 @@ export function PanelApp() {
             {spans().length ? (
               <View style={{ gap: 5 }}>
                 <Row>
-                  <Hint>{l().hour}</Hint>
+                  <Label size={12} bold tone="muted">
+                    {l().hour}
+                  </Label>
                   <Space />
                   <Hint>{duration()}</Hint>
                 </Row>
-                <View style={{ height: 5, borderRadius: 3, backgroundColor: c().line }}>
-                  {spans().map(([start, end]) => (
-                    <View
-                      style={{
-                        position: "absolute",
-                        top: 0,
-                        height: 5,
-                        borderRadius: 3,
-                        left: `${(100 * (start - data().now + hour)) / hour}%`,
-                        width: `${(100 * (end - start)) / hour}%`,
-                        backgroundColor: c().accent,
-                      }}
-                    />
-                  ))}
-                </View>
+                <Row>
+                  <ActivityBand
+                    periods={{ from: data().now - hour, to: data().now, strong: spans() }}
+                    description={l().hour + " · " + duration()}
+                    accent={c().accent}
+                    line={c().line}
+                    height={18}
+                  />
+                </Row>
               </View>
             ) : null}
             {data().recentError ? (
@@ -274,18 +273,18 @@ export function PanelApp() {
                         flexDirection: "row",
                         paddingHorizontal: 8,
                         paddingVertical: 5,
-                        gap: 8,
+                        gap: 4,
                         alignItems: "flex-start",
                         borderRadius: 8,
                       }}
                       focusVisibleStyle={{ outlineWidth: 2, outlineColor: c().accent }}
-                      hoverStyle={{ backgroundColor: c().hover }}
+                      hoverStyle={{ backgroundColor: c().wash }}
                     >
                       {recent().length > 1 ? (
                         <View
                           style={{
                             position: "absolute",
-                            left: timeWidth() + 20,
+                            left: timeWidth() + 16,
                             width: 1,
                             top: i() === 0 ? 19 : 0,
                             bottom: i() === recent().length - 1 ? undefined : 0,
@@ -297,8 +296,9 @@ export function PanelApp() {
                       <Text
                         style={{
                           width: timeWidth(),
-                          fontSize: 13,
-                          lineHeight: 20,
+                          fontSize: 12,
+                          fontWeight: i() === 0 ? 600 : 400,
+                          lineHeight: 19,
                           color: i() === 0 ? c().accent : c().muted,
                           fontVariant: ["tabular-nums"],
                           numberOfLines: 1,
@@ -324,9 +324,11 @@ export function PanelApp() {
                         )}
                       </View>
                       <View style={{ flex: 1, gap: 1 }}>
-                        <Label size={14} lines={1}>
+                        <Text
+                          style={{ fontSize: 13, lineHeight: 19, fontWeight: headingWeight(), color: c().ink, numberOfLines: 1 }}
+                        >
                           {record().title}
-                        </Label>
+                        </Text>
                         {record().detail ? (
                           <Label tone="muted" size={12} lines={1}>
                             {record().detail}
@@ -365,7 +367,7 @@ export function PanelApp() {
             label={l().open}
             id="panel-open"
             onPress={timeline}
-            tip={t("打开 Tacit", "Open Tacit") + " (Ctrl+O)"}
+            tip={t("打开 Tacit", "Open Tacit") + (onMac() ? " (⌘O)" : " (Ctrl+O)")}
           />
         </Row>
       </View>

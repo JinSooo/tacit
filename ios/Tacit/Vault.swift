@@ -2,6 +2,7 @@ import CryptoKit
 import Foundation
 import Security
 import SQLite3
+import Synchronization
 
 enum LocalError: Error {
   case key, storage, damaged, missing, unavailable, changed, speech, unreadableTake
@@ -127,14 +128,24 @@ final class Vault: @unchecked Sendable {
     }
   }
 
-  private func statement<T>(_ sql: String, _ id: String, _ body: (OpaquePointer) throws -> T) throws -> T {
+  private func withPreparedStatement<T>(_ sql: String, _ body: (OpaquePointer) throws -> T) throws -> T {
     lock.lock()
     defer { lock.unlock() }
     var stmt: OpaquePointer?
     guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else { throw LocalError.storage }
     defer { sqlite3_finalize(stmt) }
-    guard sqlite3_bind_text(stmt, 1, id, -1, transient) == SQLITE_OK else { throw LocalError.storage }
     return try body(stmt)
+  }
+
+  private func bind(_ id: String, to stmt: OpaquePointer) throws {
+    guard sqlite3_bind_text(stmt, 1, id, -1, transient) == SQLITE_OK else { throw LocalError.storage }
+  }
+
+  private func statement<T>(_ sql: String, _ id: String, _ body: (OpaquePointer) throws -> T) throws -> T {
+    try withPreparedStatement(sql) { stmt in
+      try bind(id, to: stmt)
+      return try body(stmt)
+    }
   }
 
   func keys(_ prefix: String, limit: Int = -1, offset: Int = 0, newestFirst: Bool = false) throws -> [String] {
@@ -166,20 +177,74 @@ final class Vault: @unchecked Sendable {
     }
   }
 
-  func load<T: Decodable>(_ type: T.Type, _ id: String) throws -> T? {
-    let bytes: Data? = try statement("SELECT value FROM vault WHERE id=?", id) { stmt in
-      switch sqlite3_step(stmt) {
-      case SQLITE_DONE: return nil
-      case SQLITE_ROW:
-        guard let value = sqlite3_column_blob(stmt, 0) else { throw LocalError.damaged }
-        return Data(bytes: value, count: Int(sqlite3_column_bytes(stmt, 0)))
-      default: throw LocalError.storage
-      }
+  private func sealedValue(_ stmt: OpaquePointer) throws -> Data? {
+    switch sqlite3_step(stmt) {
+    case SQLITE_DONE: return nil
+    case SQLITE_ROW:
+      guard let value = sqlite3_column_blob(stmt, 0) else { throw LocalError.damaged }
+      return Data(bytes: value, count: Int(sqlite3_column_bytes(stmt, 0)))
+    default: throw LocalError.storage
     }
-    guard let bytes else { return nil }
+  }
+
+  private func decode<T: Decodable>(_ type: T.Type, _ id: String, _ bytes: Data) throws -> T {
     let data = try AES.GCM.open(AES.GCM.SealedBox(combined: bytes), using: key, authenticating: Data(id.utf8))
     guard let value = try PropertyListDecoder().decode([T].self, from: data).first else { throw LocalError.damaged }
     return value
+  }
+
+  func load<T: Decodable>(_ type: T.Type, _ id: String) throws -> T? {
+    guard let bytes = try statement("SELECT value FROM vault WHERE id=?", id, sealedValue) else { return nil }
+    return try decode(type, id, bytes)
+  }
+
+  // Reuse one statement per batch. Copy the blob before resetting the
+  // cursor. Even a single oversized conversation must be returned whole.
+  private func sealedPage(_ keys: ArraySlice<String>) throws -> [(String, Data)] {
+    try withPreparedStatement("SELECT value FROM vault WHERE id=?") { stmt in
+      var page = [(String, Data)]()
+      var size = 0
+      for id in keys.prefix(64) {
+        try bind(id, to: stmt)
+        guard let bytes = try sealedValue(stmt) else { throw LocalError.missing }
+        guard sqlite3_reset(stmt) == SQLITE_OK else { throw LocalError.storage }
+        page.append((id, bytes))
+        size += bytes.count
+        if size >= 1_048_576 { break }
+      }
+      return page
+    }
+  }
+
+  // Keep SQLite on the caller. Workers decode a small batch of immutable
+  // values without holding the connection lock or reordering the result.
+  func readOrdered<T: Decodable & Sendable>(_ type: T.Type, keys: [String]) throws -> [T] {
+    var values = [T]()
+    values.reserveCapacity(keys.count)
+    var pending = keys[...]
+    while !pending.isEmpty {
+      let rows = try sealedPage(pending)
+      pending.removeFirst(rows.count)
+      if rows.count < 8 {
+        for (id, bytes) in rows { values.append(try decode(type, id, bytes)) }
+        continue
+      }
+      let lanes = 3
+      let chunks = Mutex([Int: Result<[T], Error>]())
+      DispatchQueue.concurrentPerform(iterations: lanes) { lane in
+        let start = rows.count * lane / lanes
+        let end = rows.count * (lane + 1) / lanes
+        let chunk = Result { try rows[start..<end].map { try self.decode(type, $0.0, $0.1) } }
+        chunks.withLock { $0[lane] = chunk }
+      }
+      try chunks.withLock { chunks in
+        for lane in 0..<lanes {
+          guard let chunk = chunks[lane] else { throw LocalError.damaged }
+          values += try chunk.get()
+        }
+      }
+    }
+    return values
   }
 
   // Only playback/analysis or rebuilding from a sealed source may skip a

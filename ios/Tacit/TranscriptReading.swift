@@ -113,9 +113,13 @@ struct TranscriptReading: View {
     self.requestTranscription = requestTranscription
     self.requestRemoval = requestRemoval
     transcript = talk.transcript
-    paragraphs = talk.transcriptParagraphs
-    canSwitchView = paragraphs.count != transcript.count || transcript.contains {
-      $0.textCorrection != nil || $0.speakerCorrection != nil || talk.readingText(for: $0) != $0.effectiveText
+    let rendered = talk.transcriptParagraphs(published: transcript)
+    paragraphs = rendered
+    // A one-to-one reading already contains the normalized text. Reusing
+    // it avoids running the speech cleanup rules again on every sentence.
+    let published = transcript
+    canSwitchView = rendered.count != published.count || zip(published, rendered).contains { line, paragraph in
+      line.textCorrection != nil || line.speakerCorrection != nil || paragraph.text != line.effectiveText
     }
   }
 
@@ -130,7 +134,16 @@ struct TranscriptReading: View {
                       date: talk.start.calendarLabel(month: .abbreviated, through: talk.end))
   }
 
-  private var playable: [UUID] { queue?.availableIDs(in: talk) ?? talk.continuousPlaybackIDs }
+  private var playable: [UUID] {
+    if let queue { return queue.availableIDs(in: talk) }
+    return transcript.isEmpty ? talk.watchMemoPlaybackIDs : transcript.compactMap { $0.canPlay ? $0.id : nil }
+  }
+
+  private func matchIDs(_ query: String) -> [UUID] {
+    var matches: [UUID] = []
+    talk.forEachMatch(in: transcript, query: query) { matches.append($0.id) }
+    return matches
+  }
   private var watchMemo: Bool { talk.watchRecording != nil && transcript.isEmpty }
   private var singleMemo: SpokenLine? {
     guard watchMemo, talk.lines.count == 1, let line = talk.lines.first, line.canPlay else { return nil }
@@ -146,7 +159,7 @@ struct TranscriptReading: View {
       : TranscriptReadingRow.rows(paragraphs, expanded: expanded)
     // Search and the switchable original transcript show published text
     // only. A single search result may have no switch back to reading.
-    guard !find, singleMemo == nil, !originals || !canSwitchView else { return text }
+    guard transcript.count < talk.lines.count, !find, singleMemo == nil, !originals || !canSwitchView else { return text }
     return TranscriptReadingRow.interleaving(text, audioIn: talk, originals: originals)
   }
 
@@ -157,7 +170,8 @@ struct TranscriptReading: View {
     let fromSearch = target != nil && !query.isEmpty
     let search = needle
     let showingOriginals = originals || !search.isEmpty
-    let matches = talk.matchingLines(in: transcript, query: search).map(\.id)
+    let matches = matchIDs(search)
+    let available = playable
     let current = find ? (matches.indices.contains(matchIndex) ? matches[matchIndex] : nil) : target
     ScrollViewReader { proxy in
       VStack(spacing: 0) {
@@ -184,8 +198,22 @@ struct TranscriptReading: View {
                 if !find { viewMode }
               }
             }
-            ForEach(displayRows(originals: showingOriginals)) { row in
-              readingRow(row, gap: gap, current: current).id(row.id)
+            let rows = displayRows(originals: showingOriginals)
+            if showingOriginals {
+              // Keep a native lazy item for every editable sentence. Search,
+              // playback and range selection all navigate by these IDs.
+              ForEach(rows) { row in
+                readingRow(row, gap: gap, current: current).id(row.id)
+              }
+            } else {
+              ForEach(readingRuns(rows, current: current)) { run in
+                if run.inline, run.count > 1 {
+                  passages(run, gap: gap, current: current)
+                } else {
+                  let row = run[0]
+                  readingRow(row, gap: gap, current: current).id(row.id)
+                }
+              }
             }
             if let singleMemo {
               // The header already shows the time, duration and playback
@@ -204,7 +232,12 @@ struct TranscriptReading: View {
                   .font(.footnote).foregroundStyle(Paper.warning).frame(minHeight: 48).contentShape(Rectangle())
               }.padding(.top, gap + (singleMemo == nil ? 16 : 36))
             }
-          }.scrollTargetLayout(isEnabled: target != nil || find)
+          }
+          // A sentence and a group of paragraphs have very different heights.
+          // Give each mode its own lazy layout estimates. Reusing the sentence
+          // cache eagerly builds hundreds of offscreen controls on a switch.
+          .id(showingOriginals)
+          .scrollTargetLayout(isEnabled: target != nil || find)
             .padding(.horizontal, 20).padding(.bottom, 20).padding(.top, topInset)
         }.scrollDismissesKeyboard(.interactively)
           .onScrollTargetVisibilityChange(idType: UUID.self, threshold: 0.98) { visible in
@@ -219,7 +252,7 @@ struct TranscriptReading: View {
           // unchanged. Its selected line can end up behind the keyboard.
           .onScrollGeometryChange(for: CGFloat.self) { $0.containerSize.height } action: { old, height in
             guard find, finding, !browsedDuringFind, height < old, let current else { return }
-            proxy.scrollTo(current, anchor: .center)
+            revealFindMatch(current, proxy: proxy)
           }
           .onScrollPhaseChange { _, phase in
             guard phase == .interacting else { return }
@@ -266,12 +299,12 @@ struct TranscriptReading: View {
         if find {
           matchIndex = 0
           browsedDuringFind = false
-          if let first = ids.first { proxy.scrollTo(first, anchor: .center) }
+          if let first = ids.first { revealFindMatch(first, proxy: proxy) }
         }
       }
     }
     .page(words("对话", "Conversation"), source: searchSource) {
-      if !transcript.isEmpty { actions(current: current) }
+      if !transcript.isEmpty { actions(current: current, canPlayContinuously: available.count > 1) }
     }
     .sheet(item: $segmentStart) { selection in SegmentDeleteSheet(talk: talk.id, selection: selection) }
     .task(id: phone.book.revision) {
@@ -283,10 +316,10 @@ struct TranscriptReading: View {
     .sheet(item: $editor) { request in TranscriptEditor(talkID: talk.id, request: request) }
     .sheet(isPresented: $preview) { TranscriptShareSheet(talkID: talk.id, summary: summary?.summary) }
     .onChange(of: phone.book.revision) { _, _ in destination = nil }
-    .onChange(of: playable) { _, ids in
+    .onChange(of: available) { _, ids in
       if let current = queue?.current, !ids.contains(current) { stop() }
     }
-    .onChange(of: talk.lines.filter(\.canPlay).map(\.id)) { _, allowed in
+    .onChange(of: talk.lines.compactMap { $0.canPlay ? $0.id : nil }) { _, allowed in
       if let current = phone.selectedClip, !allowed.contains(current) { stop() }
     }
     .onChange(of: phone.error) { _, error in if error != nil && queue != nil { stop() } }
@@ -523,9 +556,9 @@ struct TranscriptReading: View {
     }
   }
 
-  private func actions(current: UUID?) -> some View {
+  private func actions(current: UUID?, canPlayContinuously: Bool) -> some View {
     HStack(spacing: 0) {
-      if playable.count > 1 || queue != nil {
+      if canPlayContinuously || queue != nil {
         Button {
           phone.playContinuously(talk)
         } label: {
@@ -570,7 +603,7 @@ struct TranscriptReading: View {
         .onSubmit {
           finding = false
           browsedDuringFind = false
-          if matches.indices.contains(matchIndex) { proxy.scrollTo(matches[matchIndex], anchor: .center) }
+          if matches.indices.contains(matchIndex) { revealFindMatch(matches[matchIndex], proxy: proxy) }
         }.padding(.leading, 12)
       HStack(spacing: 0) {
         if !needle.isEmpty {
@@ -589,6 +622,12 @@ struct TranscriptReading: View {
       .padding(.leading, stacked ? 12 : 4).layoutPriority(1)
     }.background(Paper.ink.opacity(0.06), in: RoundedRectangle(cornerRadius: 14))
       .padding(.top, 8).padding(.horizontal, 20)
+  }
+
+  private func revealFindMatch(_ hit: UUID, proxy: ScrollViewProxy) {
+    // Centering the first line can cut the title in half at large text sizes
+    // when the keyboard opens. Only scroll as far as is needed to reveal it.
+    proxy.scrollTo(hit, anchor: hit == transcript.first?.id ? nil : .center)
   }
 
   private func closeFind(at hit: UUID?) {
@@ -616,22 +655,52 @@ struct TranscriptReading: View {
       matchIndex = index
       // Keep the text still between visible matches. Animating across a long
       // lazy stack can leave the counter at the first item and the view at the last.
-      if !visibleSentences.contains(hit) { proxy.scrollTo(hit, anchor: .center) }
+      if !visibleSentences.contains(hit) { revealFindMatch(hit, proxy: proxy) }
     } label: {
       ActionIcon(name: direction < 0 ? "chevron.up" : "chevron.down",
                  label: direction < 0 ? words("上一处", "Previous match") : words("下一处", "Next match"))
     }.disabled(matches.count < 2)
   }
 
+  // Playback, edits, disclosures and jumps need independent scroll targets.
+  private func readingRuns(_ rows: [TranscriptReadingRow], current: UUID?) -> [ReaderRun<TranscriptReadingRow>] {
+    // Read the same SwiftUI properties once per pass, not for every sentence.
+    let compact = typeSize <= .large
+    let selected = phone.selectedClip
+    let destination = self.destination
+    let expanded = self.expanded
+    return ReaderRun.split(rows) { row in
+      guard compact, case .paragraph(let paragraph) = row, current != paragraph.id,
+            destination?.anchor != paragraph.id, destination?.sources.contains(paragraph.id) != true,
+            !expanded.contains(paragraph.id) else { return false }
+      return !paragraph.lines.contains {
+        $0.textCorrection != nil || $0.speakerCorrection != nil || $0.id == selected
+      }
+    }
+  }
+
+  private func passages(_ rows: ReaderRun<TranscriptReadingRow>, gap: CGFloat, current: UUID?) -> some View {
+    let models = rows.compactMap { $0.readerRow(gap: gap) }
+    return MobileReader(rows: models, leadingRun: rows.first?.id == paragraphs.first?.id) { index, height in
+      let row = rows[index]
+      let words = max(0, height - (models[index].top ?? 0) - 4)
+      readingRow(row, gap: gap, current: current, wordsHeight: words).id(row.id)
+    } fallback: {
+      LazyVStack(spacing: 0) {
+        ForEach(rows) { row in readingRow(row, gap: gap, current: current).id(row.id) }
+      }
+    }
+  }
+
   @ViewBuilder
-  private func readingRow(_ row: TranscriptReadingRow, gap: CGFloat, current: UUID?) -> some View {
+  private func readingRow(_ row: TranscriptReadingRow, gap: CGFloat, current: UUID?, wordsHeight: CGFloat? = nil) -> some View {
     switch row {
     case .original(let line):
       sentence(line, selected: current == line.id).padding(.top, gap)
     case .audio(let line):
       pendingLine(line).padding(.top, gap)
     case .paragraph(let paragraph):
-      paragraphRow(paragraph).padding(.top, gap)
+      paragraphRow(paragraph, wordsHeight: wordsHeight).padding(.top, gap)
     case .continuation(let line):
       sentence(line, selected: false, byline: .clock)
         .padding(.top, 4).transition(.identity)
@@ -639,10 +708,10 @@ struct TranscriptReading: View {
   }
 
   @ViewBuilder
-  private func paragraphRow(_ paragraph: TranscriptParagraph) -> some View {
+  private func paragraphRow(_ paragraph: TranscriptParagraph, wordsHeight: CGFloat?) -> some View {
     let first = paragraph.lines[0]
     if paragraph.lines.count == 1 {
-      sentence(first, selected: false, readingText: paragraph.text)
+      sentence(first, selected: false, readingText: paragraph.text, wordsHeight: wordsHeight)
     } else {
       let open = expanded.contains(paragraph.id)
       let layout = typeSize.isAccessibilitySize
@@ -665,7 +734,7 @@ struct TranscriptReading: View {
                 .rotationEffect(.degrees(open ? -180 : 0))
               SwiftUI.Text(open ? words("收起", "Collapse") : (listen ? words("逐句听", "Play by sentence") : words("查看原句", "View sentences")))
                 .contentTransition(.identity)
-            }.font(.footnote.weight(.medium)).frame(minHeight: 48).contentShape(Rectangle())
+            }.font(.footnote.weight(.medium)).frame(minHeight: TranscriptReadingRow.controlHeight).contentShape(Rectangle())
           }
           if open, first.canPlay {
             PlayButton(id: first.id, at: talk.sentenceTime(first))
@@ -676,9 +745,13 @@ struct TranscriptReading: View {
           // The first sentence keeps its speaker and clock above it as the turn unfolds.
           sentence(first, selected: false, byline: .alreadyShown).transition(.identity)
         } else {
-          // Each sentence retains its own playback mark, even in a merged turn.
-          SwiftUI.Text(readingText(paragraph)).font(Paper.body).foregroundStyle(Paper.text).lineSpacing(7)
-            .padding(.vertical, 4).transition(.identity)
+          if let wordsHeight {
+            ReaderTextTarget(text: paragraph.text, height: wordsHeight).padding(.vertical, 4)
+          } else {
+            // Each sentence retains its own playback mark, even in a merged turn.
+            SwiftUI.Text(readingText(paragraph)).font(Paper.body).foregroundStyle(Paper.text).lineSpacing(7)
+              .padding(.vertical, 4).transition(.identity)
+          }
         }
       }
       .padding(.horizontal, 9).clipped().padding(.horizontal, -9)
@@ -686,6 +759,8 @@ struct TranscriptReading: View {
         if talk.canEditTranscript(first), paragraph.speaker.participant != nil {
           Button(words("这是谁…", "Name this speaker…")) { openEditor(.name(first, paragraph.speaker)) }
         }
+      } preview: {
+        ReaderMenuPreview(text: paragraph.text)
       }
     }
   }
@@ -706,11 +781,12 @@ struct TranscriptReading: View {
     return result
   }
 
-  private func sentence(_ line: SpokenLine, selected: Bool, readingText: String? = nil, byline: TranscriptSentence.Byline = .speaker) -> some View {
+  private func sentence(_ line: SpokenLine, selected: Bool, readingText: String? = nil, byline: TranscriptSentence.Byline = .speaker,
+                        wordsHeight: CGFloat? = nil) -> some View {
     TranscriptSentence(talk: talk, line: line, query: needle, selected: selected,
                        cited: destination?.sources.contains(line.id) == true, readingText: readingText, byline: byline,
                        edit: openEditor,
-                       selectSegment: segmentAction(line))
+                       selectSegment: segmentAction(line), wordsHeight: wordsHeight)
   }
 
   private func segmentAction(_ line: SpokenLine) -> (() -> Void)? {
@@ -795,8 +871,22 @@ enum TranscriptReadingRow: Identifiable {
     }
   }
 
+  // The byline fills the play/disclosure button's full hit area (including
+  // the space around its visible glyph). A plain clock needs less room.
+  static let controlHeight: CGFloat = 48
+  static let clockHeight: CGFloat = 32
+
+  func readerRow(gap: CGFloat) -> ReaderRow? {
+    guard case .paragraph(let turn) = self else { return nil }
+    let control = turn.lines.count > 1 || turn.lines.first?.canPlay == true
+    let byline = control ? Self.controlHeight : Self.clockHeight
+    return ReaderRow(kind: "passage", text: turn.text, top: gap + byline + 4, bottom: 4)
+  }
+
   static func rows(_ paragraphs: [TranscriptParagraph], expanded: Set<UUID>) -> [Self] {
+    if expanded.isEmpty { return paragraphs.map(Self.paragraph) }
     var rows = [Self]()
+    rows.reserveCapacity(paragraphs.count)
     for turn in paragraphs {
       rows.append(.paragraph(turn))
       if expanded.contains(turn.id) {
@@ -948,6 +1038,7 @@ private struct TranscriptSentence: View {
   let byline: Byline
   let edit: (TranscriptEditorRequest) -> Void
   let selectSegment: (() -> Void)?
+  var wordsHeight: CGFloat?
   @State private var before = false
 
   var body: some View {
@@ -966,9 +1057,15 @@ private struct TranscriptSentence: View {
           }
           Spacer(minLength: 0)
           if line.canPlay { PlayButton(id: line.id, at: clock) }
-        }.frame(minHeight: 32)
+        }.frame(minHeight: line.canPlay ? TranscriptReadingRow.controlHeight : TranscriptReadingRow.clockHeight)
       }
-      MatchedText(value: readingText ?? line.effectiveText ?? "", query: query, current: selected)
+      Group {
+        if let wordsHeight {
+          ReaderTextTarget(text: readingText ?? line.effectiveText ?? "", height: wordsHeight)
+        } else {
+          MatchedText(value: readingText ?? line.effectiveText ?? "", query: query, current: selected)
+        }
+      }
         .padding(.vertical, 4).frame(maxWidth: .infinity, alignment: .leading)
         .background {
           RoundedRectangle(cornerRadius: 9, style: .continuous)
@@ -977,7 +1074,9 @@ private struct TranscriptSentence: View {
         }
         .accessibilityAddTraits((selected && !query.isEmpty) || cited ? .isSelected : [])
         .accessibilityValue(SwiftUI.Text(words("正在回听", "Playing")), isEnabled: phone.playing == line.id)
-        .contextMenu { lineActions(speaker) }
+        .contextMenu { lineActions(speaker) } preview: {
+          ReaderMenuPreview(text: readingText ?? line.effectiveText ?? "")
+        }
       if corrected {
         DisclosureGroup(words("已修正 · 查看原句", "Corrected · View original"), isExpanded: $before) {
           VStack(alignment: .leading, spacing: 4) {
@@ -1023,5 +1122,14 @@ private struct TranscriptSentence: View {
       return
     }
     copyTranscript(text)
+  }
+}
+
+private struct ReaderTextTarget: View {
+  let text: String
+  let height: CGFloat
+  var body: some View {
+    Color.clear.frame(maxWidth: .infinity).frame(height: height).contentShape(Rectangle())
+      .accessibilityElement(children: .ignore).accessibilityLabel(text).accessibilityAddTraits(.isStaticText)
   }
 }

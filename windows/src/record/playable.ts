@@ -1,9 +1,11 @@
 import { signal } from "nsh";
+import { invoke } from "../bridge";
 import { api } from "../api";
 import { read } from "../useResource";
 import type { AudioRange } from "./transcript";
 
-export function playableRanges(audio: AudioRange[][], enabled: () => boolean) {
+export type AudioVersions = { id: string; revision: string }[];
+export function playableRanges(audio: AudioRange[][], enabled: () => boolean, local?: AudioVersions) {
   const broken = signal(new Set<number>());
   const groups = new Map<string, { turn: number; part: AudioRange }[]>();
   audio.forEach((parts, turn) =>
@@ -16,6 +18,12 @@ export function playableRanges(audio: AudioRange[][], enabled: () => boolean) {
   );
   const state = read(
     async (signal) => {
+      if (local) {
+        const available = await invoke<number[]>("mac_audio_available", { records: local });
+        signal.throwIfAborted();
+        broken.set(new Set());
+        return new Set(available.filter(turn => audio[turn]?.length));
+      }
       const silent = new Set<number>();
       await Promise.all(
         [...groups.values()].map(async (own) => {

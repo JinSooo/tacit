@@ -40,7 +40,7 @@ final class HubAPI: @unchecked Sendable {
     session = URLSession(configuration: configuration)
   }
 
-  private func request(
+  func request(
     _ path: String, query: [String: String?] = [:], method: String = "GET", body: Data? = nil,
     timeout: TimeInterval? = nil, authenticated: Bool = true, device: DeviceOperation? = nil,
     expectedBinding: HubBinding.Route? = nil

@@ -1,9 +1,10 @@
 import { computed, Scroll, signal, View } from "nsh";
+import { sidebarStyle } from "../../packages/tacit-ui/components/Chrome";
 import { palette as c, preference, remember } from "./appearance";
 import type { Project } from "./backendTypes";
 import { CaptureFooter } from "./CaptureFooter";
 import { projectMenu } from "./projects/ProjectActions";
-import { closeSettings, lang, primary, select, settings, settingsRoute, t } from "./session";
+import { closeSettings, lang, primary, select, settings, settingsOrigin, settingsRoute, t } from "./session";
 import { panels, panelTitle, type Panel } from "./settings/pages";
 import { Icon, Label, popup, Row, Stack, Tip, type Glyph, type Items } from "./ui/Controls";
 import { words } from "./words";
@@ -48,12 +49,12 @@ function Nav(p: {
         if (p.items) popup(p.items(), event);
       }}
       style={{
-        paddingHorizontal: 12,
-        height: 36,
+        paddingHorizontal: 9,
+        height: 34,
         borderRadius: 8,
         flexDirection: "row",
         alignItems: "center",
-        gap: 12,
+        gap: 9,
         backgroundColor: p.selected ? c().selected : "transparent",
       }}
       hoverStyle={{ backgroundColor: p.selected ? c().selected : c().wash }}
@@ -61,7 +62,7 @@ function Nav(p: {
       focusVisibleStyle={{ outlineColor: c().accent, outlineWidth: 2 }}
     >
       <Icon name={p.icon} size={16} color={p.selected ? c().accent : c().muted} />
-      <Label flex={1} size={14} tone={p.muted ? "muted" : "ink"} lines={1} bold={p.selected}>
+      <Label flex={1} size={13} tone={p.muted ? "muted" : "ink"} lines={1} bold={p.selected}>
         {p.label}
       </Label>
     </View>
@@ -76,6 +77,18 @@ export function Sidebar(p: { projects: Project[]; reads?: number; report: () => 
   const selected = computed(() => {
     const page = primary();
     return page.page === "project" ? page.id : undefined;
+  });
+  const returnLabel = computed(() => {
+    const page = settingsOrigin();
+    switch (page.page) {
+      case "timeline": return common.timeline;
+      case "search": return common.search;
+      case "project": return p.projects.find((project) => project.id === page.id)?.name ?? t("项目", "Project");
+      case "task": return t("事项", "Task");
+      case "record": return t("原始记录", "Original");
+      case "pending": return t("待确认", "To confirm");
+      default: return "Tacit";
+    }
   });
   const expanded = () => earlier() || groups().older.some((project) => project.id === selected());
   function Section(q: { list: Project[] }) {
@@ -106,21 +119,22 @@ export function Sidebar(p: { projects: Project[]; reads?: number; report: () => 
       testID="sidebar"
       style={{
         width: sidebarWidth(),
-        backgroundColor: c().sidebar,
-        paddingHorizontal: 12,
-        paddingTop: 12,
-        paddingBottom: 16,
+        ...sidebarStyle(),
+        paddingHorizontal: 16,
+        paddingTop: 1,
+        paddingBottom: 8,
         gap: 8,
       }}
     >
       <Scroll style={{ flex: 1 }} contentStyle={{ gap: 2, paddingBottom: 4 }}>
         {settingsRoute() ? (
           <Stack gap={2}>
-            <View style={{ paddingBottom: 8 }}>
+            <View style={{ paddingBottom: 13 }}>
               <Nav
                 id="leave-settings"
                 icon="caret-left"
-                label={t("返回 Tacit", "Back to Tacit")}
+                label={common.returnToPage(returnLabel())}
+                tip={common.returnToPage(returnLabel())}
                 press={closeSettings}
               />
             </View>
@@ -153,7 +167,7 @@ export function Sidebar(p: { projects: Project[]; reads?: number; report: () => 
               press={() => select({ page: "search" })}
             />
             {p.projects.length ? (
-              <View style={{ paddingTop: 22, gap: 2 }}>
+              <View style={{ paddingTop: 8 }}>
                 <View
                   testID="nav-projects"
                   role="button"
@@ -163,7 +177,7 @@ export function Sidebar(p: { projects: Project[]; reads?: number; report: () => 
                   onMouseEnter={() => overGroup.set(true)}
                   onMouseLeave={() => overGroup.set(false)}
                   onPress={() => remember("tacit.projects", String(!open()))}
-                  style={{ paddingHorizontal: 12, height: 28, justifyContent: "center", borderRadius: 8 }}
+                  style={{ marginHorizontal: -2, height: 24, justifyContent: "center", borderRadius: 8 }}
                   focusVisibleStyle={{ outlineColor: c().accent, outlineWidth: 2 }}
                 >
                   <Row gap={8}>

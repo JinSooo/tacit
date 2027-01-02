@@ -14,6 +14,15 @@ import Observation
 
   var isPlaying: Bool { player?.isPlaying == true }
   var elapsed: TimeInterval { player?.currentTime ?? 0 }
+  var duration: TimeInterval { player?.duration ?? 0 }
+  @ObservationIgnored private var paused = false
+
+  func pause() { paused = true; player?.pause() }
+  func resume() {
+    guard paused else { return }
+    paused = false
+    if let player, !player.play() { stop() }
+  }
   @ObservationIgnored private var total = 0
   @ObservationIgnored private var skipped = 0
   @ObservationIgnored private var lastError: Error?
@@ -34,6 +43,7 @@ import Observation
 
   func stop() {
     generation = UUID()
+    paused = false
     loading?.cancel()
     loading = nil
     player?.stop()
@@ -64,7 +74,7 @@ import Observation
         guard attempt == generation else { return }
         let next = try AVAudioPlayer(data: bytes)
         next.delegate = self
-        guard next.play() else { throw RecordingRecoveryError.unavailable }
+        guard paused || next.play() else { throw RecordingRecoveryError.unavailable }
         player = next
       } catch {
         // 放不了的片段（已过期、正在处理）跳过，接着放下一段。

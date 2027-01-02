@@ -29,6 +29,27 @@ private func teach(_ talk: Conversation, _ library: Library, name: String = "  �
 }
 
 final class RememberedVoiceTests: XCTestCase {
+  func testLegacyPublicationKeepsOnlyValidVoiceReferencesInALongConversation() {
+    let start = Date(timeIntervalSince1970: 1_780_000_000)
+    let lines = (0..<1801).map { i in
+      SpokenLine(id: UUID(), start: start.addingTimeInterval(Double(i)), duration: 1, cluster: "dock",
+                 me: true, originalText: i.isMultiple(of: 600) ? "。" : "沿河步道已经开放。")
+    }
+    var talk = Conversation(id: UUID(), session: UUID(), lines: lines, admitted: true)
+    func voice(for line: UUID) -> RememberedVoice {
+      let source = VoiceExample(talk: talk.id, anchor: line, participant: "dock", start: start,
+                                parts: [.init(line: line, frames: PCM.rate)])
+      return RememberedVoice(id: UUID(), name: "灯塔", source: source, vector: [0.1, 0.2])
+    }
+    let kept = voice(for: lines[1].id)
+    talk.remembered = [kept, voice(for: UUID())]
+    talk.preserveLegacyPhoneText()
+    XCTAssertEqual(talk.remembered?.map(\.id), [kept.id])
+    XCTAssertEqual(talk.lines.indices.filter { talk.lines[$0].previouslyPublished == true }, [0, 600, 1200, 1800])
+    XCTAssertEqual(talk.transcript.map(\.id), lines.map(\.id))
+    XCTAssertEqual([talk].publishedRecordIDs(), Set(talk.transcript.map(\.recordID)))
+  }
+
   @MainActor func testReferencePlaybackCanBeStoppedAndNeverFallsBackAfterForgetting() async throws {
     let first = conversation(1, 40000), next = conversation(2, 800)
     let f = try PhoneAudioFixture(self, wanted: false, talks: [first, next], makeEngine: voice)

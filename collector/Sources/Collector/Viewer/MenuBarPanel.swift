@@ -516,7 +516,9 @@ struct PanelButtonStyle: ButtonStyle {
   }
 
   private let store: ViewerStore
-  private let model = MenuBarPanelModel()
+  private let reads = MacStatusContent.Cache()
+  private var content: MacStatusContent?
+  private var lastHeight: CGFloat = 400
   private let open: (ViewerEntry) -> Void
   var onVisibilityChange: ((Bool) -> Void)?
   private var panel: Panel?
@@ -550,21 +552,23 @@ struct PanelButtonStyle: ButtonStyle {
   }
 
   func show(from button: NSStatusBarButton) {
-    guard let anchorWindow = button.window else { return }
+    guard let anchorWindow = button.window, !WindowVisibility.sessionLocked else { return }
     self.button = button
     anchor = anchorWindow.convertToScreen(button.convert(button.bounds, to: nil))
     // 打开前先同步刷新本机采集状态，避免副标题在第一帧之后冒出来撑跳面板。
     store.refreshCapture()
-    model.prepareToPresent(using: store)
     let p = panel ?? makePanel()
     panel = p
-    // 每次打开都挂新视图（关掉后轮询随之停止），但复用 model 里最近一次的数据，避免先显占位再跳高。
-    let content = MenuBarPanel(model: model, open: { [weak self] page in
+    content?.stop()
+    let next = MacStatusContent(store: store, height: lastHeight, cache: reads, open: { [weak self] page in
       self?.close()
       self?.open(page)
-    }, onSize: { [weak self] size in self?.resize(to: size) })
-    let store = store
-    let host = Self.installContent(content.environment(store), in: p, preferences: store.preferences)
+    }, dismiss: { [weak self] in self?.close() }, fit: { [weak self] size in
+      self?.lastHeight = size.height
+      self?.resize(to: size)
+    })
+    content = next
+    let size = next.install(in: p)
     top = anchor.minY - 6
     centerX = anchor.midX
     generation += 1
@@ -573,7 +577,7 @@ struct PanelButtonStyle: ButtonStyle {
     let resuming = closing && p.isVisible
     closing = false
     pendingSize = nil
-    let frame = frame(for: host.fittingSize)
+    let frame = frame(for: size)
     targetFrame = frame
     // 从图标下方淡入，顺势往下落 4pt 到位；不缩放，看得出是从图标展开的。
     let drop: CGFloat = Motion.reduced || resuming ? 0 : 4
@@ -604,8 +608,8 @@ struct PanelButtonStyle: ButtonStyle {
   func close() {
     guard let p = panel, p.isVisible, !closing else { return }
     closing = true
-    model.presented = false
-    model.readCounter.close(now: .now)
+    content?.stop()
+    content = nil
     opening = false
     pendingSize = nil
     generation += 1
@@ -630,8 +634,14 @@ struct PanelButtonStyle: ButtonStyle {
     onVisibilityChange?(false)
   }
 
+  func invalidate() {
+    reads.clear()
+    content?.invalidate()
+  }
+
   func clearCachedReads() {
-    model.clearCachedReads()
+    invalidate()
+    lastHeight = 400
     close()
   }
 
@@ -647,7 +657,7 @@ struct PanelButtonStyle: ButtonStyle {
   static let cornerRadius: CGFloat = Radius.floating
 
   /// 面板底子透出后面的内容：macOS 26 起是液态玻璃，更早的系统是菜单同款的模糊材质。
-  private static func backdrop(around content: NSView) -> NSView {
+  static func backdrop(around content: NSView) -> NSView {
     if #available(macOS 26.0, *) {
       let glass = NSGlassEffectView()
       glass.cornerRadius = cornerRadius
@@ -689,6 +699,9 @@ struct PanelButtonStyle: ButtonStyle {
     if let screen = button?.window?.screen ?? NSScreen.main {
       let bounds = screen.frame.insetBy(dx: 8, dy: 0)
       frame.origin.x = min(max(frame.minX, bounds.minX), bounds.maxX - frame.width)
+      let limit = max(120, top - screen.visibleFrame.minY - 8)
+      frame.size.height = min(frame.height, limit)
+      frame.origin.y = top - frame.height
     }
     return frame
   }

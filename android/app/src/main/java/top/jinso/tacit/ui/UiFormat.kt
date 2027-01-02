@@ -5,15 +5,15 @@ import top.jinso.tacit.i18n.AppLang
 import top.jinso.tacit.i18n.UiStrings
 import top.jinso.tacit.i18n.speechUnits
 import top.jinso.tacit.core.HistoryRecord
-import top.jinso.tacit.core.readableTranscript
+import top.jinso.tacit.core.readableTranscriptTurns
 import top.jinso.tacit.core.SPEAKER_ME
 import top.jinso.tacit.core.TranscriptLine
-import top.jinso.tacit.core.transcriptLine
 import top.jinso.tacit.sources.Sources
 import top.jinso.tacit.data.MAX_AUDIO_RETENTION_DAYS
 import java.text.NumberFormat
 import java.time.Instant
 import java.time.LocalTime
+import java.time.YearMonth
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
@@ -56,11 +56,20 @@ internal class UiFormat(
     fun calendarDate(time: Long, year: Boolean): String =
         date(time, strings.text(if (year) R.string.date_with_year else R.string.date_without_year))
 
+    fun calendarMonth(time: Long): YearMonth = YearMonth.from(Instant.ofEpochMilli(time).atZone(zone))
+
     /** A date carries its year only when that is not this year, as on the timeline. */
     fun inAnotherYear(time: Long, now: Long = System.currentTimeMillis()): Boolean = date(time, "yyyy") != date(now, "yyyy")
 
     fun dateAndClock(time: Long, year: Boolean = false): String =
         strings.text(R.string.date_and_time, calendarDate(time, year), clock(time))
+
+    /** Every hit carries its date, even after the group heading scrolls away. */
+    fun searchTime(start: Long, year: Boolean, end: Long? = null): String {
+        val span = detailTimeRange(start, end, includeYear = year)
+        return if (lang == AppLang.ZH) span.replace(" 年 ", "年").replace(" 月 ", "月").replace(" 日", "日")
+            .replace("–", " – ") else span
+    }
 
     fun detailTimeLabel(start: Long, end: Long?, includeYear: Boolean): String =
         detailTimeRange(start, end, includeYear) + if (end != null) " · " + durationLabel(end - start) else ""
@@ -297,13 +306,13 @@ private fun sentenceParts(line: String): Sequence<String> = sequence {
 }
 
 /** The first line that says something; punctuation-only recognition noise is skipped. */
-internal fun firstSentence(raw: String): String = readableTranscript(raw).lineSequence()
-    .flatMap { sentenceParts(transcriptLine(it).text) }.firstOrNull { speechUnits(it) > 0 }.orEmpty()
+internal fun firstSentence(raw: String): String = readableTranscriptTurns(raw).asSequence()
+    .flatMap { sentenceParts(it.line.text) }.firstOrNull { speechUnits(it) > 0 }.orEmpty()
 
 /** Prefer the user's most informative sentence, with the earlier sentence winning ties. */
 internal fun telltaleSentence(records: List<HistoryRecord>): String =
-    telltaleFromTurns(records.sortedBy { it.start }.asSequence().flatMap { readableTranscript(it.body).lineSequence() }
-        .map(::transcriptLine))
+    telltaleFromTurns(records.sortedBy { it.start }.asSequence().flatMap { readableTranscriptTurns(it.body) }
+        .map { it.line })
 
 /** Shorter sentences ("嗯。", "Okay.") say nothing on their own. */
 internal const val TELLING_UNITS = 5

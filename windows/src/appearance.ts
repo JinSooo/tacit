@@ -1,15 +1,20 @@
-import { colorScheme, computed, setColorScheme, signal, Storage } from "nsh";
-import { invoke } from "./bridge";
+import { computed, setColorScheme, signal, Storage } from "nsh";
+import { initialPreferences, invoke, listen, onMac } from "./bridge";
 
-import { colorsFor, initialAppearance, type Appearance } from "./ui/colors";
-export { accents, appearances, initialAppearance, type Accent, type Appearance } from "./ui/colors";
+import { initialAppearance, type Appearance } from "../../packages/tacit-ui/theme/colors";
+export { accents, appearances, initialAppearance, type Accent, type Appearance } from "../../packages/tacit-ui/theme/colors";
 
-const settings = signal<Record<string, string>>({});
+import { preference, settings } from "../../packages/tacit-ui/components/display";
+export { palette, preference } from "../../packages/tacit-ui/components/display";
+
 const existing = signal(true);
-export const preference = (key: string) => settings()[key] ?? null;
 export function remember(key: string, value: string | null) {
   if (preference(key) === value) return;
   update(key, value);
+  if (onMac()) {
+    void invoke("save_preference", { key, value }).catch(() => {});
+    return;
+  }
   void (value === null ? Storage.removeItem(key) : Storage.setItem(key, value)).catch(() => {});
 }
 function update(key: string, value?: string | null) {
@@ -22,11 +27,13 @@ function update(key: string, value?: string | null) {
   });
 }
 export async function loadPreferences() {
+  if (onMac()) { settings.set(initialPreferences() ?? {}); return; }
   const keys = await Storage.keys();
   const values = await Promise.all(keys.map(async (key) => [key, await Storage.getItem(key)] as const));
   settings.set(Object.fromEntries(values.filter((entry) => entry[1] != null)) as Record<string, string>);
 }
 export function watchPreferences() {
+  if (onMac()) return listen<Record<string, string>>("preferences", next => settings.set(next));
   return Storage.on("change", (change) => {
     if (change.key) update(change.key, change.value);
     else settings.set({});
@@ -43,4 +50,3 @@ export function applyAppearance() {
 export function saveAppearance(value: Appearance) {
   remember("tacit.appearance", value);
 }
-export const palette = computed(() => colorsFor(colorScheme() === "dark", preference("tacit.accent")));

@@ -138,17 +138,17 @@ export function CaptureFooter(p: {
       </View>
     ) : null;
   const color = () =>
-    state() === "listening" || capture()?.attention ? c().attention : state() === "recording" ? c().accent : c().muted;
+    state() === "listening" || state() === "recording" || capture()?.attention ? c().attention : c().muted;
   return (
     <View
-      style={{ gap: 4, paddingLeft: p.panel ? 0 : 8 }}
+      style={{ gap: 0, paddingLeft: p.panel ? 0 : 8 }}
       onMouseEnter={() => over.set(true)}
       onMouseLeave={() => over.set(false)}
     >
-      <Row gap={0} style={{ minHeight: p.panel ? 42 : 28 }}>
+      <Row gap={0} style={{ minHeight: p.panel ? 36 : 28 }}>
         <View
           style={{
-            width: 20,
+            width: 16,
             alignItems: "center",
             ...(p.panel ? { alignSelf: "flex-start", height: 22, justifyContent: "center" } : {}),
           }}
@@ -161,8 +161,8 @@ export function CaptureFooter(p: {
             <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: color() }} />
           )}
         </View>
-        <View style={{ flex: 1, paddingLeft: p.panel ? 12 : 8, paddingRight: p.panel ? 6 : 0 }}>
-          <Label size={p.panel ? 14 : 13} bold>
+        <View style={{ flex: 1, paddingLeft: 10, paddingRight: p.panel ? 6 : 0 }}>
+          <Label size={13} bold>
             {capture()?.title ?? t("正在连接…", "Connecting…")}
           </Label>
           {p.panel ? <View style={{ minHeight: 20 }}>{detail()}</View> : null}
@@ -219,7 +219,7 @@ export function CaptureFooter(p: {
         ) : null}
       </Row>
       {!p.panel ? (
-        <Row gap={4} style={{ paddingLeft: 28, minHeight: 24 }}>
+        <Row gap={4} style={{ paddingLeft: 26, minHeight: 20 }}>
           <View style={{ flex: 1 }}>{detail()}</View>
           {p.report ? (
             <View style={{ opacity: over() ? 1 : 0, marginVertical: -2 }} focusWithinStyle={{ opacity: 1 }}>
@@ -235,7 +235,10 @@ export function CaptureFooter(p: {
           ) : null}
         </Row>
       ) : null}
-      {!p.panel && state() === "idle" && !status()?.initialHistoryChoice && !capture()?.detail ? (
+      {status()?.capture?.needsScreenAccess ? (
+        <Button kind="link" id="request-screen" label={t("授权读取屏幕文字…", "Allow screen text…")}
+          onPress={() => void invoke("mac_request_screen_access").catch(() => {})} />
+      ) : !p.panel && state() === "idle" && !status()?.initialHistoryChoice && !capture()?.detail ? (
         <Hint>{words(lang()).allSourcesOff}</Hint>
       ) : null}
       {interrupted() ? <Hint danger>{words(lang()).connectionInterrupted}</Hint> : null}

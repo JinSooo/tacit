@@ -36,7 +36,7 @@ struct DiagnosticSettingsRow: View {
   }
 }
 
-private struct DiagnosticPreview: View {
+struct DiagnosticPreview: View {
   @Environment(\.viewerAccent) private var accent
   @Environment(\.dismiss) private var dismiss
   @State private var summary: String?
@@ -88,9 +88,14 @@ private struct DiagnosticPreview: View {
   }
 
   private func load() async {
+    summary = try? await Self.text(api: api, dataDir: Config.load().dataDir)
+  }
+
+  /// Only the redacted diagnostic text crosses into the UI, never the raw
+  /// event log, service endpoint, home directory or device identifiers.
+  @MainActor static func text(api: HubAPI, dataDir: URL) async throws -> String {
     let result = await api.diagnosticStatus()
-    guard !Task.isCancelled else { return }
-    let dataDir = Config.load().dataDir
+    try Task.checkCancellation()
     let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
     let build = Bundle.main.object(forInfoDictionaryKey: DiagnosticBuild.commitKey) as? String
     let os = ProcessInfo.processInfo.operatingSystemVersion
@@ -107,6 +112,7 @@ private struct DiagnosticPreview: View {
                              version: version, build: build, macOSVersion: os, architecture: architecture,
                              pageReloads: reloads)
     }.value
-    if !Task.isCancelled { summary = text }
+    try Task.checkCancellation()
+    return text
   }
 }

@@ -29,7 +29,12 @@ struct ComputerDaySection: View {
     let revision: Int
   }
   @State private var chat: (key: Messages, entries: [WeChatEntry], failed: Bool)?
-  @State private var target: TimelineEntry.ID?
+  // Keep the selected row in its own run after the highlight fades.
+  // Regrouping it could move the time the reader just selected.
+  @State private var rulerSelection: TimelineEntry.ID?
+  private let landing: TimelineLanding?
+  private var target: TimelineEntry.ID? { landing?.target }
+  @Environment(\.dynamicTypeSize) private var typeSize
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   private let onDevices: (Set<TimelineDevice>) -> Void
   private let transport: ComputerReadTransport
@@ -46,7 +51,7 @@ struct ComputerDaySection: View {
   init(date: Date, send: ComputerTimeline.Send? = nil, localDevice: String? = nil, localRecordIDs: Set<String> = [],
        filter: TimelineDevice? = nil, localTalks: [Conversation] = [], media: [MediaItem] = [], inWeek: Bool = false,
        includeShared: Bool = true, includeMessages: Bool = false,
-       onDevices: @escaping (Set<TimelineDevice>) -> Void = { _ in }) {
+       landing: TimelineLanding? = nil, onDevices: @escaping (Set<TimelineDevice>) -> Void = { _ in }) {
     self.date = date
     self.transport = ComputerReadTransport(send: send)
     self.localDevice = localDevice
@@ -57,6 +62,7 @@ struct ComputerDaySection: View {
     self.media = media
     self.includeShared = includeShared
     self.includeMessages = includeMessages
+    self.landing = landing
     self.onDevices = onDevices
   }
 
@@ -78,10 +84,16 @@ struct ComputerDaySection: View {
         records(vault: vault, visible: visible, messages: messages?.entries ?? [], chatFailed: messages?.failed == true)
       }
     }
+    .onChange(of: target) { _, destination in
+      guard let destination else { return }
+      // Skip animating through unmeasured rows. Keep the highlight fade.
+      landing?.align(destination)
+    }
     .task(id: target) {
-      guard target != nil else { return }
+      guard let selected = target else { return }
       do { try await Task.sleep(for: .milliseconds(1000)) } catch { return }
-      withAnimation(reduceMotion ? nil : PaperMotion.quick) { target = nil }
+      guard selected == target else { return }
+      withAnimation(reduceMotion ? nil : PaperMotion.quick) { landing?.target = nil }
     }
     .task(id: request) {
       guard let request, let library = phone.library else { chat = nil; return }
@@ -118,6 +130,7 @@ struct ComputerDaySection: View {
     let entries = TimelineEntry.ordered(talks: localTalks, messages: messages, groups: groups, media: media)
     let mixed = visible != nil && filter == nil && !localTalks.isEmpty && !groups.isEmpty &&
       phone.ready && phone.connection.canView && phone.status == .off && !phone.canStopRecording
+    let firstID = entries.first?.id
     let repeated = mixed ? TimelineEntry.repeatedWatchLabels(in: entries) { phone.intelligenceSummary($0) != nil } : []
     let grant = vault.flatMap { try? SharedRecordGrant.current($0) }
     return LazyVStack(alignment: .leading, spacing: 0) {
@@ -143,24 +156,53 @@ struct ComputerDaySection: View {
       }
       if !inWeek {
         TimelineImprint(date: date, talks: localTalks, segments: groups.flatMap(\.members).map(\.segment),
-                        entries: entries, target: $target)
+                        entries: entries, selection: rulerSelection) { id in
+          rulerSelection = id
+          landing?.target = id
+        }
       }
-      ForEach(entries) { entry in
-        VStack(alignment: .leading, spacing: 0) {
-          switch entry {
-          case .recording(let talk): TalkLink(talk: talk, repeatedExcerpt: repeated.contains(entry.id))
-          case .message(let message): WeChatRows(entries: [message], query: "", showsDay: false)
-          case .media(let group): MediaTimelineRow(group: group)
-          case .shared(let line): sharedLine(line, grant: grant, titleOnly: repeated.contains(entry.id))
+      ForEach(ReaderRun.timeline(entries, isolating: rulerSelection, typeSize: typeSize)) { run in
+        Group {
+          if run.inline {
+            ReaderItems(items: run.compactMap { entry in
+              switch entry {
+              case .recording(.original(let talk)): .recording(ReaderTalk(talk: talk, repeated: repeated.contains(entry.id)))
+              case .message(let message): .message(message)
+              default: nil
+              }
+            }, target: target, leadingRun: run.id == firstID)
+          } else {
+            let entry = run[0]
+            VStack(alignment: .leading, spacing: 0) {
+              switch entry {
+              case .recording(let talk): TalkLink(talk: talk, repeatedExcerpt: repeated.contains(entry.id))
+              case .message(let message): WeChatRows(entries: [message], query: "", showsDay: false)
+              case .media(let group): MediaTimelineRow(group: group)
+              case .shared(let line): sharedLine(line, grant: grant, titleOnly: repeated.contains(entry.id))
+              }
+            }
+            .background {
+              RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Paper.playback)
+                .padding(.horizontal, -8).opacity(target == entry.id ? 1 : 0)
+            }
+            .id(entry.id)
           }
         }
-        .background {
-          RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Paper.playback)
-            .padding(.horizontal, -8).opacity(target == entry.id ? 1 : 0)
+        .overlay {
+          if target == run.id, let landing {
+            // Real line heights can replace estimates after the jump.
+            // Only follow the highlighted row until the user starts scrolling.
+            Color.clear.allowsHitTesting(false).accessibilityHidden(true)
+              .onGeometryChange(for: UnitPoint?.self) { proxy in
+                TimelineLanding.correction(height: proxy.size.height, viewport: proxy.bounds(of: .scrollView))
+              } action: { anchor in
+                if let anchor { landing.align(run.id, at: anchor) }
+              }
+          }
         }
-        .id(entry.id)
       }
     }
+    .scrollTargetLayout(isEnabled: landing != nil)
   }
 
   private func visibleGroups(in day: ComputerReadingDay?) -> [ComputerReadingGroup] {
@@ -326,18 +368,25 @@ struct ComputerSearchSection: View {
         if let note = scopeNote(result.page.coverage) {
           SwiftUI.Text(note).font(.footnote).foregroundStyle(Paper.muted)
         }
-        ForEach(Array(hits.prefix(limit))) { hit in
-          NavigationLink {
-            let ids = (Set(hit.entry?.segment.recordIds ?? []).subtracting(localRecordIDs)).union(hit.original.map { [$0] } ?? [])
-            ComputerOriginalPage(ids: ids, entry: hit.entry, transport: transport, localDevice: localDevice,
-                                 openedWith: result.access, query: needle, target: hit.original)
-          } label: {
-            VStack(alignment: .leading, spacing: 6) {
-              SwiftUI.Text(hit.date.calendarLabel + "  " + hit.date.clock).font(.footnote).foregroundStyle(Paper.muted)
-              MatchedText(value: hit.title.isEmpty ? words("原始记录", "Original record") : hit.title, query: needle)
-              if !hit.excerpt.isEmpty { SearchExcerpt(value: hit.excerpt, query: needle) }
-            }.frame(maxWidth: .infinity, minHeight: 48, alignment: .leading).contentShape(Rectangle())
-          }.buttonStyle(.plain)
+        ForEach(ReaderRun.split(Array(hits.prefix(limit)), canGroup: { _ in true })) { run in
+          let rows = run.map { $0.readerRow(query: needle) }
+          MobileReader(rows: rows) { index, height in
+            link(run[index], access: result.access, query: needle) {
+              ReaderLinkLabel(text: rows[index].label, height: height)
+            }.buttonStyle(ReaderLinkStyle())
+          } fallback: {
+            VStack(alignment: .leading, spacing: 20) {
+              ForEach(run) { hit in
+                link(hit, access: result.access, query: needle) {
+                  VStack(alignment: .leading, spacing: 6) {
+                    SwiftUI.Text(hit.date.calendarLabel + "  " + hit.date.clock).font(.footnote).foregroundStyle(Paper.muted)
+                    MatchedText(value: hit.title.isEmpty ? words("原始记录", "Original record") : hit.title, query: needle)
+                    if !hit.excerpt.isEmpty { SearchExcerpt(value: hit.excerpt, query: needle) }
+                  }.frame(maxWidth: .infinity, minHeight: 48, alignment: .leading).contentShape(Rectangle())
+                }.buttonStyle(.plain)
+              }
+            }
+          }
         }
         if hits.count > limit {
           Button(words("查看更多", "Show more")) { limit += 50 }.frame(minHeight: 48)
@@ -365,6 +414,15 @@ struct ComputerSearchSection: View {
         empty(false)
       }
     }
+  }
+
+  private func link<Label: View>(_ hit: ComputerSearchHit, access: UUID, query: String,
+                                 @ViewBuilder label: () -> Label) -> some View {
+    NavigationLink {
+      let ids = Set(hit.entry?.segment.recordIds ?? []).subtracting(localRecordIDs).union(hit.original.map { [$0] } ?? [])
+      ComputerOriginalPage(ids: ids, entry: hit.entry, transport: transport, localDevice: localDevice,
+                           openedWith: access, query: query, target: hit.original)
+    } label: { label() }
   }
 
   private func scopeNote(_ scope: ComputerSearchResults.Coverage) -> String? {
@@ -404,8 +462,7 @@ struct TimelineRecordingWeekDay: Identifiable {
     media = book.media.filter { !$0.batch.isPrivate && $0.start.day == date }
     // This page doesn't add local chat rows. Excluding all local IDs
     // would hide synced messages that have no other link in the week.
-    let ids = book.localRecordIDs.isEmpty ? [] : Set(local.flatMap { $0.transcript.map(\.recordID) })
-      .intersection(book.localRecordIDs)
+    let ids = book.localRecordIDs.isEmpty ? [] : local.publishedRecordIDs().intersection(book.localRecordIDs)
     localRecordIDs = ids
     let recordings = TimelineRecordingPair.rows(local)
     var titles = day?.entries.filter {

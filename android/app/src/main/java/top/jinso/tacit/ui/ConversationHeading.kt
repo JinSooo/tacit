@@ -28,6 +28,7 @@ import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import java.text.BreakIterator
 import java.util.Locale
 import top.jinso.tacit.R
@@ -37,7 +38,7 @@ import top.jinso.tacit.R
 internal fun DetailHeading(title: String, modifier: Modifier = Modifier, info: @Composable () -> Unit) {
     DisableSelection {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(title, modifier.semantics { heading() }, style = MaterialTheme.typography.headlineMedium, color = tacitColors.ink)
+            Text(title, modifier.semantics { heading() }, style = MaterialTheme.typography.headlineMedium.copy(fontSize = 21.sp, lineHeight = 28.sp), color = tacitColors.ink)
             info()
         }
     }
@@ -75,7 +76,7 @@ internal fun ConversationOverview(summary: String, pointCount: Int = 0, points: 
     val size = if (full != preview && feedbackEnabled) Modifier.animateContentSize(Motion.unfold(expanded)) else Modifier
     if (full.isNotEmpty()) SelectionContainer(size) {
         if (expanded && rest == null) ReadingText(full)
-        else ReadingText(preview, style = dayOverviewStyle, continuation = if (expanded) rest else null)
+        else ReadingText(preview, style = timelineSummaryStyle, continuation = if (expanded) rest else null)
     }
     if (full == preview && pointCount == 0) return
     val strings = uiStrings()
@@ -117,13 +118,13 @@ internal fun TranscriptHeading(showRaw: Boolean, onSwitch: () -> Unit) {
 internal fun ConversationChoice(first: String, second: String, showSecond: Boolean, onSwitch: () -> Unit) {
     val active = LocalContentActive.current
     val labels = listOf(first, second)
-    val style = MaterialTheme.typography.labelLarge
+    val style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold)
     val measure = rememberTextMeasurer()
     val width = with(LocalDensity.current) {
         maxOf(80.dp, labels.maxOf { measure.measure(it, style).size.width }.toDp() + 28.dp)
     }
     val colors = tacitColors
-    val thumb = if (colors.paper.luminance() < 0.5f) colors.ink.copy(alpha = .14f) else colors.paper
+    val thumb = if (colors.paper.luminance() < 0.5f) colors.ink.copy(alpha = .14f) else colors.raised
     val thumbPosition = feedbackProgress(showSecond, Motion.enter(), "transcriptThumb")
     DisableSelection {
         // At accessibility sizes allow two full-width targets instead of splitting a word.
@@ -133,12 +134,12 @@ internal fun ConversationChoice(first: String, second: String, showSecond: Boole
                 val inset = 6.dp.toPx()
                 val rim = 2.dp.toPx()
                 val inside = size.height - 2 * inset
-                drawRoundRect(colors.fill, Offset(0f, inset), Size(size.width, inside), CornerRadius(9.dp.toPx()))
+                drawRoundRect(colors.fill, Offset(0f, inset), Size(size.width, inside), CornerRadius(if (stacked) 14.dp.toPx() else inside / 2))
                 val dx = if (stacked) 0f else size.width / 2
                 val dy = if (stacked) size.height / 2 else 0f
                 val fraction = if (layoutDirection == LayoutDirection.Rtl && !stacked) 1f - thumbPosition.value else thumbPosition.value
                 drawRoundRect(thumb, Offset(rim + dx * fraction, inset + rim + dy * fraction),
-                    Size(size.width - dx - 2 * rim, inside - dy - 2 * rim), CornerRadius(7.dp.toPx()))
+                    Size(size.width - dx - 2 * rim, inside - dy - 2 * rim), CornerRadius(if (stacked) 12.dp.toPx() else inside / 2 - rim))
             }
             val label: @Composable (Int, Modifier) -> Unit = { index, modifier ->
                 val selected = (index == 1) == showSecond
@@ -157,7 +158,7 @@ internal fun ConversationChoice(first: String, second: String, showSecond: Boole
                     labels.indices.forEach { label(it, Modifier.weight(1f).fillMaxWidth()) }
                 }
             } else {
-                Row(tabs.width(width * 2)) {
+                Row(tabs.fillMaxWidth()) {
                     labels.indices.forEach { label(it, Modifier.weight(1f)) }
                 }
             }

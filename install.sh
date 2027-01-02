@@ -149,6 +149,7 @@ save_rename_backup() (
 
 BUN="$(command -v bun || true)"
 [ -n "$BUN" ] || { local_line "需要先安装 bun：curl -fsSL https://bun.sh/install | bash，装好后重新打开终端再运行 ./install.sh" "Install Bun with curl -fsSL https://bun.sh/install | bash, then reopen your terminal and run ./install.sh again."; exit 1; }
+command -v cargo >/dev/null 2>&1 || { local_line "构建 Mac 界面需要 Rust，请从 https://rustup.rs/ 安装后重新运行 ./install.sh。" "The Mac interface requires Rust. Install it from https://rustup.rs/ and run ./install.sh again."; exit 1; }
 xcode-select -p >/dev/null 2>&1 || { local_line "需要先安装 Xcode 命令行工具：运行 xcode-select --install，装好后再运行 ./install.sh" "Install the Xcode command-line tools with xcode-select --install, then run ./install.sh again."; exit 1; }
 tacit_check_destination "$APP"
 mkdir -p "$APP_DIR"

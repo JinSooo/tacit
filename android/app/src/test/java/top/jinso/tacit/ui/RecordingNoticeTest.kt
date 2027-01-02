@@ -60,7 +60,7 @@ class RecordingNoticeTest {
             off, false, granted, notificationsBlocked = true, macRemoved = false, strings = strings,
             microphoneKnown = known, microphoneBlocked = blocked,
         )
-        val start = RecordingNotice.Problem("录音没有开启", start = true)
+        val start = RecordingNotice.Problem("录音未开启", start = true)
         assertEquals(start, notice(false, false, false))
         assertEquals(RecordingNotice.Microphone(false), notice(false, true, false))
         assertEquals(RecordingNotice.Microphone(true), notice(false, true, true))
@@ -90,7 +90,7 @@ class RecordingNoticeTest {
             recordingNotice(state, wanted, microphone, notificationsBlocked = notifications, macRemoved = true, strings = strings, backgroundLimited = true)
 
         assertEquals(Sources.AUDIO, (notice(pending, microphone = false) as RecordingNotice.Problem).route)
-        assertEquals(RecordingNotice.Problem("录音没有开启", start = true), notice(pending.copy(message = null), wanted = false))
+        assertEquals(RecordingNotice.Problem("录音未开启", start = true), notice(pending.copy(message = null), wanted = false))
         assertEquals(RecordingNotice.Problem(failure, start = true), notice(pending))
         assertEquals(RecordingNotice.Problem(failure, start = true), notice(pending, wanted = false))
 

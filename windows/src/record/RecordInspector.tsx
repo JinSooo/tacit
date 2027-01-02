@@ -28,6 +28,8 @@ import {
   present,
   push,
   revision,
+  positions,
+  rememberOffset,
   route,
   t,
 } from "../session";
@@ -62,6 +64,8 @@ import { liveItems } from "./RecordLiveActions";
 import { MarkedText, SessionBody, type Locate } from "./SessionBody";
 import { rawCopy } from "./transcript";
 import { VisualPreview } from "./VisualPreview";
+import { chooseMedia, mediaEnabled } from "../media/Import";
+import { RelatedMedia } from "../media/Original";
 import { recordWords } from "./words";
 
 type Contents = SourceRecord & { chat: HistoryRecord[] };
@@ -393,6 +397,10 @@ function RecordContents(p: {
           {!record.sync_copy ? (
             <Row gap={2}>
               <Copy iconOnly={p.beside} value={text()} label={detail() ? w.copyTranscript : w.copy} />
+              {editable() && mediaEnabled() ? (
+                <Tool id="media-attach" label={t("关联文件…","Attach files…")} icon="link"
+                  onPress={() => void chooseMedia(record.id)} />
+              ) : null}
               {allowed() && detail() && sharePreview(detail()!) ? (
                 <Tool
                   label={w.share}
@@ -454,6 +462,7 @@ function RecordContents(p: {
           hit={!mark && version && range && matching() ? { version: version.id, range } : undefined}
           header={() => (
             <Stack>
+              {!project && !record.sync_copy && mediaEnabled() ? <RelatedMedia id={record.id} conversation={detail()?.record_ids} removed={p.removed} /> : null}
               {hit && (mark || !matching()) ? <MarkedText body={current.body} hit={hit} /> : null}
               <History />
             </Stack>
@@ -464,15 +473,21 @@ function RecordContents(p: {
       ) : (
         <Scroll
           testID="record-body"
+          contentOffset={{ y: page.passage || page.mark ? 0 : (positions.get("record/" + record.id) ?? 0) }}
           ref={(ref) => (scroll = ref)}
           onScroll={(e) => {
             if (e.offset.y > 1) moved = true;
+            if (!page.passage && !page.mark) rememberOffset("record/" + record.id, e.offset.y);
           }}
           style={{ flex: 1 }}
           contentStyle={{ gap: 16, paddingBottom: 44 }}
         >
-          {record.source === "windows.screen" && record.context?.extra?.visual_frame === 1 ? (
-            <VisualPreview id={record.id} />
+          {(record.source === "windows.screen" || record.source === "mac.screen" && record.kind === "event") &&
+            record.context?.extra?.visual_frame === 1 ? (
+            <VisualPreview id={record.id} source={record.source} />
+          ) : null}
+          {!project && !record.sync_copy && mediaEnabled() ? (
+            <RelatedMedia id={record.id} imported={record.source === "manual.media"} passage={page.passage} removed={p.removed} />
           ) : null}
           <View selectable>
             {!reader.body.trim() ? (

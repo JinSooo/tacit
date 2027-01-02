@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -72,7 +73,7 @@ internal fun RefineRecordingBar(
     }
 }
 
-/** Keep Back, Copy and Share reachable when the localized label no longer fits the app bar. */
+/** Keep Back, Copy, Find and Share reachable when the localized label no longer fits the app bar. */
 @Composable
 internal fun RecordingPageBar(
     onBack: () -> Unit, onRefine: (() -> Unit)?, enabled: Boolean, actions: @Composable RowScope.() -> Unit,
@@ -80,15 +81,19 @@ internal fun RecordingPageBar(
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         val label = uiStrings().text(R.string.asr_refine)
         val textWidth = rememberTextMeasurer().measure(label, MaterialTheme.typography.labelLarge, softWrap = false).size.width
-        // Three 48dp buttons, two app bar insets and the text button's horizontal padding.
-        val compact = with(LocalDensity.current) { textWidth.toDp() + 48.dp * 3 + 8.dp + 24.dp > maxWidth }
-        PageBar("", onBack) {
+        val title = uiStrings().text(R.string.source_conversation)
+        val titleWidth = rememberTextMeasurer().measure(title, MaterialTheme.typography.titleLarge, softWrap = false).size.width
+        val slot = MobileLayout.control.dp
+        val room = maxWidth - slot * 4 - 16.dp
+        val compact = with(LocalDensity.current) { (textWidth + titleWidth).toDp() + 24.dp > room }
+        val fitsTitle = with(LocalDensity.current) { titleWidth.toDp() <= room - if (onRefine != null) slot else 0.dp }
+        PageBar(if (fitsTitle) title else "", onBack) {
             if (onRefine != null) {
                 if (compact) IconButton(onClick = onRefine, enabled = enabled) {
                     Icon(PhIcons.Subtitles, label)
                 } else TextAction(label, onRefine, enabled = enabled)
             }
-            actions()
+            CompositionLocalProvider(LocalContentColor provides tacitColors.accent) { actions() }
         }
     }
 }

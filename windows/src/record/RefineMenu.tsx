@@ -1,4 +1,5 @@
 import { cleanup, signal } from "nsh";
+import type { AudioVersions } from "./playable";
 import { api } from "../api";
 import { lang, t, canEdit, generation, dismiss, present } from "../session";
 import { transcriptionQuality, type Quality } from "../transcriptionQuality";
@@ -8,6 +9,7 @@ import { recordWords } from "./words";
 
 export function RefineMenu(p: {
   roots: string[];
+  local?: AudioVersions;
   disabled: boolean;
   stop: () => void;
   refresh: (first: string) => Promise<boolean>;
@@ -17,7 +19,7 @@ export function RefineMenu(p: {
     running = signal(false),
     result = signal("");
   const enabled = () => canEdit() && generation() === scope && !!p.roots.length;
-  const choices = read(() => api.refinementOptions(p.roots), { key: () => p.roots.join(), enabled });
+  const choices = read(() => api.refinementOptions(p.roots, p.local), { key: () => p.roots.join(), enabled });
   let active = true;
   cleanup(() => {
     active = false;

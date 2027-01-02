@@ -3,67 +3,19 @@ import SwiftUI
 import CollectorCore
 
 struct RootView: View {
+  var prepared: MacReader? = nil
   @Environment(\.viewerAccent) private var accent
   @Environment(ViewerStore.self) private var store
-  @State private var segmentActionMessage: String?
   @State private var welcomeSheetVisible = false
-  @AppStorage("viewer.sidebarVisible") private var sidebarVisible = true
 
-  private var columnVisibility: Binding<NavigationSplitViewVisibility> {
-    Binding(get: { sidebarVisible ? .all : .detailOnly },
-            set: { sidebarVisible = $0 != .detailOnly })
-  }
-
-  private var sidebarAction: String { sidebarVisible ? L10n.hideSidebar : L10n.showSidebar }
-
-  private var workspace: some View {
-    NavigationSplitView(columnVisibility: columnVisibility) {
-      Sidebar()
-        .navigationSplitViewColumnWidth(min: Sidebar.minimumWidth, ideal: 228, max: 300)
-    } detail: {
-      // macOS 会给推入的页面单独建宿主。渐隐要和对应的页面一起放进去，滚上来的文字才不会穿过透明工具栏。
-      Group {
-        if store.settingsPresented {
-          NavigationStack(path: store.pathBinding(for: .settings)) {
-            SettingsPage()
-              .paperTopEdge()
-              .toolbar { sidebarToggle; compactSettingsNavigation }
-              .navigationDestination(for: Route.self) { route in
-                destination(route, in: .settings)
-                  .id(DestinationIdentity(route: route, revision: store.revision)).modifier(ReturnsInPlace(stack: .settings))
-                  .paperTopEdge()
-                  .toolbar { sidebarToggle; compactSettingsNavigation }
-              }
-          }
-          .id(store.settingsGroup)
-        } else {
-          NavigationStack(path: store.pathBinding(for: .reading)) {
-            // Remount view-local loaders, sheets and inspectors with the new session.
-            page(store.readingPage).id(store.revision).modifier(ReturnsInPlace(stack: .reading))
-              .paperTopEdge()
-              .toolbar { sidebarToggle; compactReadingNavigation }
-              .navigationDestination(for: Route.self) { route in
-                destination(route, in: .reading)
-                  .id(DestinationIdentity(route: route, revision: store.revision)).modifier(ReturnsInPlace(stack: .reading))
-                  .paperTopEdge()
-                  .toolbar { sidebarToggle; compactReadingNavigation }
-              }
-          }
-          // A stack that stays while its page changes closes the detail that page was opened with.
-          .id(store.readingPage)
-        }
-      }
-    }
-  }
-
-  var body: some View {
+  private var surface: some View {
     ZStack {
       // Committing the choice starts the native dismissal. Keep the timeline
       // and its capture status covered until the sheet has actually left.
       if store.awaitingHistoryChoice || welcomeSheetVisible {
         WelcomeSurface().ignoresSafeArea().zIndex(1).transition(.opacity)
       } else {
-        workspace.transition(.identity)
+        NSHWorkspace(store: store, prepared: prepared).ignoresSafeArea().transition(.identity)
       }
     }
     .sheet(isPresented: Binding(get: { store.awaitingHistoryChoice }, set: { _ in }),
@@ -76,33 +28,31 @@ struct RootView: View {
           .onAppear { welcomeSheetVisible = true }
       }
     }
-    .sheet(isPresented: Binding(get: { store.addingNote }, set: { store.addingNote = $0 })) {
-      NoteSheet(onSaved: store.didAddNote)
-    }
+  }
+
+  var body: some View {
+    surface
     .modifier(MediaImportPresentation(store: store))
-    .sheet(item: Binding(get: { store.recentDeletionRequest }, set: { store.recentDeletionRequest = $0 })) { request in
-      RecentDeletionSheet(binding: request.binding)
-    }
-    .segmentCutPresentation(store)
-    .sheet(item: Binding(get: { store.segmentActionRequest }, set: { store.segmentActionRequest = $0 }), onDismiss: {
-      segmentActionMessage = store.segmentActionNotice
-      store.segmentActionNotice = nil
-    }) { request in
-      SegmentActionSheet(request: request)
-    }
-    // A deletion that finishes after its sheet closed reports here.
-    .onChange(of: store.segmentActionNotice) { _, notice in
-      guard let notice, store.segmentActionRequest == nil else { return }
-      segmentActionMessage = notice
-      store.segmentActionNotice = nil
-    }
-    .alert(segmentActionMessage ?? "", isPresented: Binding(
-      get: { segmentActionMessage != nil }, set: { if !$0 { segmentActionMessage = nil } }
-    )) { Button(L10n.gotIt) { segmentActionMessage = nil } }
-    .onChange(of: store.api.currentBinding) { _, binding in
-      if let request = store.segmentActionRequest, request.target.binding != binding {
-        store.closeSegmentAction(notice: L10n.segmentConnectionChanged)
+    .modifier(BackendPresentation(store: store))
+    .sheet(item: Binding(get: { store.systemSheet }, set: { store.systemSheet = $0 })) { sheet in
+      switch sheet {
+      case .verifyHistory:
+        if let app = store.controls as? AppDelegate { HistoryVerificationSheet(config: app.config) }
+      case .cloudBackup:
+        if let app = store.controls as? AppDelegate, let reader = store.nativeReader {
+          CloudBackupForm(config: app.config, restoring: false) { source in
+            try await reader.backup.saveCloud(source, reader: reader)
+          }
+        }
+      case .verifyBackup, .restoreBackup:
+        if let app = store.controls as? AppDelegate {
+          RestoreBackupSheet(config: app.config, restore: app.restoreHistory,
+                             completed: { store.clearViewerCacheState() }, verifyOnly: sheet == .verifyBackup)
+        }
       }
+    }
+    .onChange(of: store.recentDeletionRequest?.id) { _, _ in
+      store.nativeReader?.presentRecentDeletion()
     }
     .sheet(item: Binding(get: { store.issueReportRequest }, set: { store.issueReportRequest = $0 })) { request in
       IssueReportSheet(request: request)
@@ -110,217 +60,27 @@ struct RootView: View {
     .onChange(of: store.recentDeletionBinding) { _, binding in
       if store.recentDeletionRequest?.binding != binding { store.recentDeletionRequest = nil }
     }
-    .toolbar(removing: .sidebarToggle)
-    .sheet(item: Binding(get: { store.projectEdit }, set: { store.projectEdit = $0 })) { edit in
-      ProjectEditSheet(edit: edit)
-    }
-    .projectRemovalConfirmation(
-      isPresented: Binding(get: { store.projectToRemove != nil }, set: { if !$0 { store.projectToRemove = nil } }),
-      presenting: store.projectToRemove, name: { $0.name }
-    ) { project in
-      Task { await store.confirmProjectRemoval(project) }
-    }
     .background(BehindWindowMaterial().ignoresSafeArea())
-    .background {
-      AgentReadCountObserver(counter: store.sidebarReadCounter, visible: store.momentWindowVisible, enabled: sidebarVisible)
-    }
     .tint(accent)
-    .accentColor(accent)
-    .onAppear { store.momentWindowVisible = WindowVisibility.visible }
-    // Leaving the timeline ends the first-read line for this run; a rebuilt page keeps it.
-    .onChange(of: store.showsTimelineForMoments) { _, shows in if !shows { store.retireFirstAgentRead() } }
-    .onReceive(NotificationCenter.default.publisher(for: NSWindow.didChangeOcclusionStateNotification)
-      .receive(on: DispatchQueue.main)) { _ in
-        // The window delegate has already updated WindowVisibility by this point.
-        let visible = WindowVisibility.visible
-        if store.momentWindowVisible != visible { store.momentWindowVisible = visible }
-        // While a window is first displayed SwiftUI can skip the observer's onChange; feed the counter directly.
-        store.sidebarReadCounter.update(store.agentReadCountInput(at: .now, visible: visible, enabled: sidebarVisible,
-                                                                  reduced: Motion.reduced), now: .now)
-      }
     .task {
       while !Task.isCancelled {
         store.refreshCapture()
         await WindowVisibility.pause(.seconds(2))
       }
     }
-    .task {
+    .task(id: store.remoteBackend?.context.binding.route) {
+      guard let remote = store.remoteBackend, remote.isRemote else { return }
       while !Task.isCancelled {
-        await store.refreshShared()
-        await store.refreshDeviceNamesIfNeeded()
-        await WindowVisibility.pause(.seconds(60))
+        await remote.refreshStatus()
+        await WindowVisibility.pause(.seconds(15))
       }
     }
     .task {
-      // 侧栏“AI 今天查了 N 次”、时间线备份提醒和“删除最近的记录”要的状态。
       while !Task.isCancelled {
-        await store.refreshStatusCounts()
         await store.adminCheck.refresh(using: store.api)
         await WindowVisibility.pause(.seconds(60))
       }
     }
-  }
-
-  // 导航栈切换页面时会替换工具栏。根页和推入的详情都保留此项，避免标题栏高度变化。
-  private var sidebarToggle: some ToolbarContent {
-    ToolbarItem(placement: .navigation) {
-      // 侧栏开合交给系统自己的分栏动画；再套一层 SwiftUI 动画会逐帧重排整页。
-      Button { sidebarVisible.toggle() } label: { PhIcon("sidebar-simple", size: PhIcon.toolbar) }
-        .help(sidebarAction)
-        .accessibilityLabel(sidebarAction)
-        .accessibilityValue(sidebarVisible ? L10n.expanded : L10n.collapsed)
-        .keyboardShortcut("s", modifiers: [.control, .command])
-    }
-  }
-
-  @ToolbarContentBuilder private var compactReadingNavigation: some ToolbarContent {
-    if !sidebarVisible {
-      ToolbarItem(placement: .navigation) { ReadingCaptureStatus() }
-      ToolbarItemGroup(placement: .primaryAction) {
-        Button { store.showSearch(store.timelineSearch) } label: {
-          PhIcon("magnifying-glass", size: PhIcon.toolbar)
-        }
-        .help(L10n.search).accessibilityLabel(L10n.search)
-
-        projectsMenu
-      }
-      ToolbarItem(placement: .primaryAction) {
-        Button { store.showSettings() } label: { PhIcon("gear-six", size: PhIcon.toolbar) }
-          .help(L10n.Menu.settings).accessibilityLabel(L10n.Menu.settings)
-      }
-    }
-  }
-
-  private var projectsMenu: some View {
-    Menu {
-      let (recent, older) = Project.byRecency(store.projects, now: .now)
-      ForEach(recent) { projectButton($0) }
-      if !older.isEmpty {
-        Menu(L10n.earlier) { ForEach(older) { projectButton($0) } }
-      }
-    } label: {
-      PhIcon("folder", size: PhIcon.toolbar, label: L10n.projects)
-    }
-    .menuIndicator(.hidden)
-    .help(L10n.projects)
-    .disabled(store.projects.isEmpty)
-  }
-
-  private func projectButton(_ project: Project) -> some View {
-    Button(project.name) { store.section = .project(project.id) }
-  }
-
-  @ToolbarContentBuilder private var compactSettingsNavigation: some ToolbarContent {
-    ToolbarItem(placement: .navigation) {
-      if !sidebarVisible, store.atSettingsRoot { SettingsReturnButton() }
-    }
-    ToolbarItem(placement: .primaryAction) {
-      if !sidebarVisible {
-        Menu {
-          ForEach(SettingsGroup.allCases) { group in
-            Button { store.selectSettingsGroup(group) } label: {
-              if group == store.settingsGroup { Label(group.title, systemImage: "checkmark") }
-              else { Text(group.title) }
-            }
-          }
-        } label: {
-          PhIcon("list-bullets", size: PhIcon.toolbar, label: L10n.settingsCategories)
-        }
-        .help(L10n.settingsCategories)
-        .accessibilityValue(store.settingsGroup.title)
-      }
-    }
-  }
-
-  @ViewBuilder private func page(_ section: Page) -> some View {
-    switch section {
-    case .review: ReviewPage()
-    case .search: TimelineSearchPage()
-    case .settings: EmptyView()
-    case .project(let id): ProjectPage(id: id).id(id)
-    }
-  }
-
-  @ViewBuilder private func destination(_ route: Route, in stack: ViewerStack) -> some View {
-    let location = store.readingLocation(for: route, in: stack)
-    switch route {
-    case .thread(let id, let anchor): ThreadPage(id: id, store: store, location: location, anchor: anchor)
-    case .project(let id): ProjectPage(id: id, location: location)
-    case .threadStory(let id): ThreadStoryPage(id: id, location: location)
-    case .reviewRecord(let id, let focus):
-      let state = store.session(in: stack).state(location) { RecordReading() }
-      RecordInspector(id: id, reading: state, search: focus) { _ in
-        store.closeDestination(at: location)
-      }
-      .navigationTitle("")
-      .toolbar { BackButton() }
-    case .markedQuote(let id, let link):
-      let state = store.session(in: stack).state(location) { RecordReading() }
-      RecordInspector(id: id, reading: state, marked: link) { _ in
-        store.closeDestination(at: location)
-      }
-      .navigationTitle("")
-      .toolbar { BackButton() }
-    case .projectEvidenceRecord(let project, let id):
-      LiveEvidenceInspector(id: id, project: project) {
-        store.closeDestination(at: location)
-      }
-      .navigationTitle("")
-      .toolbar { BackButton() }
-    case .runtime: RuntimePage().toolbar { BackButton() }
-    case .source(let id): SourceDetailPage(id: id).toolbar { BackButton() }
-    case .settings(let page): SettingsSubpageView(page: page).toolbar { BackButton() }
-    }
-  }
-}
-
-/// Replacing the top of the path with another page of the same kind keeps its place in the view tree. Without the route
-/// here the new page would inherit the old one's state and its finished loader.
-private struct DestinationIdentity: Hashable {
-  let route: Route
-  let revision: Int
-}
-
-private struct ReadingCaptureStatus: View {
-  @Environment(ViewerStore.self) private var store
-
-  var body: some View {
-    if let title {
-      let capture = store.capture
-      Menu {
-        if case .paused = capture.state {
-          Button(L10n.Menu.resume) { store.perform(.resume) }
-        }
-        if capture.canPause { CapturePauseMenuItems() }
-        if capture.needsScreenAccess {
-          Button(capture.screenAccessAction) { store.perform(.requestAX) }
-        }
-        RecentDeletionMenuItem()
-      } label: {
-        HStack(spacing: 8) {
-          Circle()
-            .fill(capture.state == .noPermission || capture.needsCaptureAttention
-                  ? Palette.attention : Palette.muted)
-            .frame(width: 6, height: 6)
-          Text(title).font(.system(size: TextSize.caption))
-        }
-        .accessibilityLabel(title)
-      }
-      .menuIndicator(.hidden)
-    }
-  }
-
-  private var title: String? {
-    guard !store.awaitingHistoryChoice else { return nil }
-    let capture = store.capture
-    if capture.needsScreenAccess && !capture.audioInterrupted && capture.saveIssue == nil {
-      return capture.canPause ? L10n.text(zh: "屏幕文字未授权", en: "Screen text needs access") : L10n.permissionNeeded
-    }
-    if capture.state != .recording || !capture.hasEnabledSource || capture.saveIssue != nil || capture.audioInterrupted {
-      return capture.statusTitle
-    }
-    if capture.hubError != nil { return L10n.Settings.connectionInterrupted }
-    return nil
   }
 }
 
@@ -775,18 +535,6 @@ struct QuietPageTitle: ViewModifier {
       .toolbar { PrincipalSlot { Color.clear.frame(width: 1, height: 1).accessibilityHidden(true) } }
   }
 }
-
-private struct LiveEvidenceInspector: View {
-  let id: String
-  let project: String
-  let close: () -> Void
-  @State private var reading = RecordReading()
-
-  var body: some View {
-    RecordInspector(id: id, reading: reading, pendingProject: project) { _ in close() }
-  }
-}
-
 
 extension View {
   func projectRemovalConfirmation<Item>(

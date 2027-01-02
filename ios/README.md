@@ -180,6 +180,8 @@ Recording, cloud speech, pairing, backups and automatic summaries start off. Mod
 
 Use a Mac with Xcode, an iPhone simulator runtime, and the Tingting Mandarin system voice. The setup script verifies SHA-256 checksums, reuses local models when available and synthesizes test utterances. Downloads and test audio stay under the ignored `ios/.build` directory. Only the test target bundles the model files. Run `bun ios/speech-models.ts` after updating the shared speech catalog to regenerate the app's download manifest.
 
+Install Bun and Rust 1.97 or later. Run `rustup target add aarch64-apple-ios aarch64-apple-ios-sim`. On an Intel Mac use `x86_64-apple-ios` for the simulator target. The setup script builds NSH for the device and simulator in `ios/.build/nsh`. Xcode bundles the same reader as Android as local bytecode. The first build needs the locked Cargo packages and the pinned NSH compiler. To check just the reader, run `bun scripts/mobile-ui.ts check`.
+
 ```sh
 ios/prepare.sh
 open ios/Tacit.xcodeproj

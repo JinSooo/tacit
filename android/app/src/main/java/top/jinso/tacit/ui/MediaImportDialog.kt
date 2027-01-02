@@ -8,6 +8,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -76,7 +77,12 @@ internal fun RelatedMediaLinks(
             open(MediaTarget(item.id, phrase?.phrase.orEmpty(), phrase?.frame))
         }
     }
-    DetailLink(uiStrings().text(R.string.media_attach)) { pick() }
+    Row(Modifier.fillMaxWidth().heightIn(min = MobileLayout.control.dp)
+        .clickable(enabled = LocalContentActive.current, role = Role.Button) { pick() },
+        horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+        Icon(PhIcons.Attach, null, Modifier.size(19.dp), tint = tacitColors.accent)
+        Text(uiStrings().text(R.string.media_attach_link), style = MaterialTheme.typography.bodyLarge, color = tacitColors.accent)
+    }
 }
 
 @Composable

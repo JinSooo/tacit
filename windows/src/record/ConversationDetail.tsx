@@ -1,3 +1,4 @@
+import { onMac } from "../bridge";
 import { batch, cleanup, effect, List, signal, View, type JSX, type ListRef } from "nsh";
 import { chapterStarts, summaryPreview } from "../../../packages/record/conversation-reading";
 import type { PointSource } from "../../../packages/record/conversation-transcript";
@@ -47,12 +48,14 @@ export function ConversationView(p: {
     detail.state !== "private" &&
     record.sensitivity !== "private" &&
     record.corrections?.at(-1)?.sensitivity !== "private";
-  const available = playableRanges(audio, () => front() && !raw());
+  const local = onMac() ? detail.records.map(r => ({ id: r.id, revision: r.revision_id ?? r.id })) : undefined;
+  const available = playableRanges(audio, () => front() && !raw() && (!onMac() || record.source === "mac.audio"), local);
   const player = useConversationPlayback(
     () => front() && !raw(),
     available.failed,
     recordings,
     Object.values(p.origins),
+    local,
   );
   const title = detail.state === "ready" ? (detail.summary?.trim() ?? "") : "";
   const preview = () => summaryPreview(title, compact());
@@ -182,7 +185,7 @@ export function ConversationView(p: {
         )}
         <Space />
         {!raw() && !textOnly && p.refine && p.editable ? (
-          <RefineMenu roots={recordings} disabled={!front()} stop={player.stop} refresh={p.refine!} />
+          <RefineMenu roots={recordings} local={local} disabled={!front()} stop={player.stop} refresh={p.refine!} />
         ) : null}
         {!raw() && chapters.length ? (
           <More

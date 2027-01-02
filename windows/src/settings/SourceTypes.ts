@@ -12,4 +12,4 @@ export type SourceHealth = {
   session_last_received?: Record<string, string>;
 };
 export type ExclusionKind = "site" | "app";
-export type ScreenExclusions = { active: { kind: ExclusionKind; value: string; since: number }[] | null; recentApps: string[] };
+export type ScreenExclusions = { active: { kind: ExclusionKind; value: string; label?: string; since: number }[] | null; recentApps: string[] };

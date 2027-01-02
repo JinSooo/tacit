@@ -17,7 +17,7 @@ import {
   chapterTooltip,
   clampWindow,
   hour,
-  labelFits,
+  chapterLabel,
   matchesLane,
   minSpan,
   nowPosition,
@@ -213,12 +213,12 @@ export function DayLanes(p: {
               if (story.end <= from || story.start >= to) continue;
               const left = Math.max(0, x(story.start)),
                 w = Math.min(x(story.end), width) - left;
-              const showTitle = labelFits(story.title, w);
-              cx.fillStyle = showTitle ? colors.buttonHover : colors.pressed;
-              bar(left, axisHeight + (showTitle ? 4 : 8), Math.max(1, w - 1), showTitle ? rowHeight : 8);
-              if (showTitle) {
+              const label = chapterLabel(story.title, w, (text) => cx.measureText(text).width);
+              cx.fillStyle = label ? colors.buttonHover : colors.pressed;
+              bar(left, axisHeight + (label ? 4 : 8), Math.max(1, w - 1), label ? rowHeight : 8);
+              if (label) {
                 cx.fillStyle = colors.body;
-                cx.fillText(story.title, left + 6, axisHeight + 16, w - 12);
+                cx.fillText(label, left + 6, axisHeight + 16);
               }
             }
             tracks().forEach((rows, i) => {

@@ -10,7 +10,9 @@ struct WeChatSearchSection: View {
   var body: some View {
     let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
     LazyVStack(alignment: .leading, spacing: 20) {
-      WeChatRows(entries: entries, query: needle, showsDay: true)
+      ForEach(ReaderRun.split(entries, canGroup: { _ in true })) { run in
+        ReaderItems(items: run.map(ReaderItem.message), query: needle)
+      }
       if failed {
         SwiftUI.Text(words("无法读取微信记录。", "Couldn’t read WeChat history."))
           .font(Paper.body).foregroundStyle(Paper.warning)
@@ -79,7 +81,8 @@ struct WeChatRows: View {
       if entry.isPrivate == true {
         Image(systemName: "lock.fill").accessibilityLabel(words("私密", "Private"))
       }
-      Image(systemName: "bubble.left.and.bubble.right").accessibilityLabel(words("微信", "WeChat"))
+      Image("WeChatSource").resizable().scaledToFit().frame(width: 17, height: 17)
+        .accessibilityLabel(words("微信", "WeChat"))
       if showsDay { MatchedText.label(entry.displaySender, query: query) }
     }
   }

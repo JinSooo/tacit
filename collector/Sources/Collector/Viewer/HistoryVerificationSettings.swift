@@ -14,7 +14,7 @@ struct HistoryVerificationSettingsRow: View {
   }
 }
 
-private struct HistoryVerificationSheet: View {
+struct HistoryVerificationSheet: View {
   let config: Config
   @Environment(\.dismiss) private var dismiss
   @State private var file: URL?
@@ -24,44 +24,37 @@ private struct HistoryVerificationSheet: View {
   @State private var result: HistoryVerification.Result?
 
   var body: some View {
-    VStack(alignment: .leading, spacing: 16) {
-      Text(L10n.text(zh: "验证文字备份", en: "Verify text backup")).font(.system(size: TextSize.title, weight: .semibold))
-      Text(L10n.text(
-        zh: "请选择停止旧后台后拷出的 history.db。只在本机核验库里的文字记录，原始音频需另外备份。",
-        en: "Choose the history.db copy made after stopping the old background service. This checks the text records on this computer. Back up original audio separately."
-      )).foregroundStyle(Palette.muted)
-      HStack {
-        Button(L10n.text(zh: "选择备份…", en: "Choose backup…"), action: pickFile)
-          .disabled(busy)
-        if let file { Text(file.lastPathComponent).lineLimit(1).truncationMode(.middle) }
-      }
-      Picker(L10n.text(zh: "密钥类型", en: "Key type"), selection: $format) {
-        Text(L10n.text(zh: "Mac 数据库密钥", en: "Mac database key")).tag(HistoryVerification.Format.database)
-        Text(L10n.text(zh: "Windows 根密钥", en: "Windows master key")).tag(HistoryVerification.Format.sealed)
-      }.disabled(busy)
-      .onChange(of: format) { _, _ in secret = ""; result = nil }
-      SecureField(L10n.text(zh: "粘贴密钥", en: "Paste key"), text: Binding(
-        get: { secret }, set: { secret = $0; result = nil }
-      )).disabled(busy)
-      Text(format == .database
-           ? L10n.text(zh: "粘贴导出的 db-key 那一行，或其中的十六进制密钥。", en: "Paste the exported db-key line or its hexadecimal key.")
-           : L10n.text(zh: "把同份备份的 secrets.enc 放在 history.db 旁，粘贴导出的 64 位十六进制根密钥。",
-                       en: "Keep secrets.enc from the same backup beside history.db. Paste the exported 64-character hexadecimal master key."))
-        .foregroundStyle(Palette.muted).fixedSize(horizontal: false, vertical: true)
-      if busy {
-        ProgressView(L10n.text(zh: "正在核验…", en: "Verifying…")).controlSize(.small)
-      } else if let result {
-        SettingsMessage(text: result.message, warning: result.status != .ok)
-      }
-      HStack {
-        Spacer()
-        Button(L10n.text(zh: "关闭", en: "Close")) { secret = ""; dismiss() }.buttonStyle(.neutral).keyboardShortcut(.cancelAction)
-        Button(L10n.text(zh: "核验", en: "Verify"), action: verify)
-          .buttonStyle(.accent).keyboardShortcut(.defaultAction).disabled(busy || file == nil || secret.isEmpty)
-      }
+    contents.frame(width: 536, height: AppLanguage.current == .zh ? 414 : 460)
+      .interactiveDismissDisabled(busy)
+  }
+
+  private var contents: NSHForm {
+    var form = NSHForm(L10n.text(zh: "验证文字备份", en: "Verify text backup"), busy: busy)
+    form.note("instructions", L10n.text(
+      zh: "请选择停止旧后台后拷出的 history.db。只在本机核验库里的文字记录，原始音频需另外备份。",
+      en: "Choose the history.db copy made after stopping the old background service. This checks the text records on this computer. Back up original audio separately."
+    ))
+    form.button("choose", L10n.text(zh: "选择备份…", en: "Choose backup…")) { pickFile() }
+    form.note("file", file?.lastPathComponent)
+    form.select("format", L10n.text(zh: "密钥类型", en: "Key type"), titles: [
+      L10n.text(zh: "Mac 数据库密钥", en: "Mac database key"),
+      L10n.text(zh: "Windows 根密钥", en: "Windows master key"),
+    ], selected: format == .database ? 0 : 1) { index in
+      format = index == 0 ? .database : .sealed
+      secret = ""
+      result = nil
     }
-    .padding(24)
-    .frame(width: 460)
+    form.field("secret", L10n.text(zh: "粘贴密钥", en: "Paste key"), text: Binding(
+      get: { secret }, set: { secret = $0; result = nil }
+    ), secure: true)
+    form.note("key-note", format == .database
+      ? L10n.text(zh: "粘贴导出的 db-key 那一行，或其中的十六进制密钥。", en: "Paste the exported db-key line or its hexadecimal key.")
+      : L10n.text(zh: "把同份备份的 secrets.enc 放在 history.db 旁，粘贴导出的 64 位十六进制根密钥。",
+                  en: "Keep secrets.enc from the same backup beside history.db. Paste the exported 64-character hexadecimal master key."))
+    if let result { form.note("result", result.message, warning: result.status != .ok) }
+    form.button("close", L10n.Settings.close, footer: true) { secret = ""; dismiss() }
+    form.button("verify", L10n.text(zh: "核验", en: "Verify"), primary: true, enabled: file != nil && !secret.isEmpty, footer: true) { verify() }
+    return form
   }
 
   private func pickFile() {

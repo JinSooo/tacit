@@ -4,13 +4,15 @@ import CollectorCore
 import CryptoKit
 import SwiftUI
 
-@MainActor final class WeChatImportWindow: NSObject, NSWindowDelegate, ObservableObject {
+@MainActor final class WeChatImportWindow: NSObject, NSWindowDelegate {
   enum State {
     case loading, notChat, onlyMedia, form(WeChatImportForm), saving, saved(WeChatImportCounts)
     case incomplete(WeChatImportSave, persistedIDs: Set<String>)
   }
 
-  @Published private(set) var state: State = .loading
+  private(set) var state: State = .loading { didSet { publish() } }
+  private var surface: NSHSurface?
+  private var ticket = 0
   private var window: NSPanel?
   private var ready = false
   private var pending: [[WeChatForwardMessage]?] = []
@@ -57,10 +59,17 @@ import SwiftUI
     if case .saving = state { return }
     let messages = pending.removeFirst()
     state = .loading
-    let hosting = NSHostingController(rootView: AppLanguageScope { WeChatImportCard(model: self) })
-    hosting.sizingOptions = []
-    let panel = NSPanel(contentViewController: hosting)
-    panel.styleMask = [.titled, .closable]
+    ticket += 1
+    let next = NSHSurface(params: NSHDialog.parameters("wechat"), control: { _ in AnyView(EmptyView()) }) { [weak self] name, args in
+      guard let self else { throw NSHFailure.cancelled }
+      try self.handle(name, args)
+      return nil
+    }
+    surface = next
+    let panel = NSPanel(contentRect: .init(x: 0, y: 0, width: Self.width, height: 156),
+                        styleMask: [.titled, .closable], backing: .buffered, defer: false)
+    panel.appearance = ViewerAppearance.saved(in: .standard).windowAppearance
+    panel.contentView = next.view
     panel.title = L10n.text(zh: "微信聊天记录", en: "WeChat chat history")
     panel.titleVisibility = .hidden
     panel.titlebarAppearsTransparent = true
@@ -73,7 +82,6 @@ import SwiftUI
     panel.hidesOnDeactivate = false
     panel.delegate = self
     window = panel
-    resize()
     panel.center()
     panel.makeKeyAndOrderFront(nil)
     NSApp.activate()
@@ -93,14 +101,12 @@ import SwiftUI
     case .autoSave(let form): persist(form)
     case .saved(let counts): showReceipt(counts)
     }
-    resize()
   }
 
   func choose(_ choice: WeChatImportMemory.Choice) {
     guard case .form(var form) = state else { return }
     form.choice = choice
     state = .form(form)
-    resize()
   }
 
   func rename(_ name: String) {
@@ -125,7 +131,6 @@ import SwiftUI
 
   private func persist(_ save: WeChatImportSave, persistedIDs: Set<String> = [], retrying: Bool = false) {
     state = .saving
-    resize()
     enqueue(save.remainingRecords(persistedIDs: persistedIDs), retrying) { [weak self] confirmedIDs in
       DispatchQueue.main.async { [weak self] in
         guard let self else { return }
@@ -141,15 +146,13 @@ import SwiftUI
           self.presentNext()
         } else {
           self.state = .incomplete(save, persistedIDs: confirmed)
-          self.resize()
-        }
+            }
       }
     }
   }
 
   private func showReceipt(_ counts: WeChatImportCounts) {
     state = .saved(counts)
-    resize()
     guard let panel = window else { presentNext(); return }
     Task { @MainActor [weak self, weak panel] in
       try? await Task.sleep(for: .milliseconds(1200))
@@ -162,33 +165,93 @@ import SwiftUI
 
   func windowWillClose(_ notification: Notification) {
     guard notification.object as? NSWindow === window else { return }
+    surface?.stop()
+    surface = nil
     window = nil
-    if case .incomplete = state { state = .loading }
+    if case .saving = state { } else { state = .loading }
     DispatchQueue.main.async { [weak self] in self?.presentNext() }
   }
 
   static let width: CGFloat = 460
 
-  private func resize() { fitToContent() }
+  /// Send speaker labels and counts, never the messages, file URL or import memory.
+  func publish() {
+    guard let surface else { return }
+    var view: NSHSurface.Object = ["ticket": ticket]
+    if WindowVisibility.sessionLocked {
+      view["state"] = "loading"
+    } else {
+      switch state {
+      case .notChat: view["state"] = "notChat"
+      case .onlyMedia: view["state"] = "onlyMedia"
+      case .loading: view["state"] = "loading"
+      case .saving: view["state"] = "saving"
+      case .form(let form):
+        let speakers = form.batch.speakers
+        let dates = form.batch.messages.map(\.time)
+        view["state"] = "form"
+        view["count"] = dates.count
+        view["first"] = (dates.min() ?? .now).timeIntervalSince1970 * 1000
+        view["last"] = (dates.max() ?? .now).timeIntervalSince1970 * 1000
+        if form.asksWho {
+          view["speakers"] = speakers
+          switch form.choice {
+          case .neither: view["choice"] = speakers.count
+          case .owner(let key): view["choice"] = speakers.firstIndex { WeChatForward.speakerKey($0) == key }
+          case nil: break
+          }
+        }
+        if form.asksName { view["suggested"] = form.enteredName ?? Self.suggestedName(form) }
+        view["canSave"] = form.canSave
+      case .saved(let counts):
+        view["state"] = "saved"
+        view["saved"] = counts.saved
+        view["skipped"] = counts.skipped
+        view["previous"] = counts.previous
+      case .incomplete(let save, let ids):
+        view["state"] = "retry"
+        view["remaining"] = save.remainingRecords(persistedIDs: ids).count
+      }
+    }
+    surface.send("mac-chat", view)
+  }
 
-  /// Measures the card for the current state in a separate view, so the height follows the text in either
-  /// language instead of fixed numbers per state. The window keeps its top edge while it grows or shrinks.
-  private func fitToContent() {
-    guard let window else { return }
-    let probe = NSHostingView(rootView: AppLanguageScope { WeChatImportCard(model: self, fillsWindow: false) })
-    let height = ceil(probe.fittingSize.height)
-    guard height > 0, abs(height - (window.contentView?.frame.height ?? 0)) > 0.5 else { return }
-    let top = window.frame.maxY
-    window.setContentSize(NSSize(width: Self.width, height: height))
-    if window.isVisible {
-      let maximumTop = window.screen?.visibleFrame.maxY ?? top
-      let minimumTop = (window.screen?.visibleFrame.minY ?? 0) + window.frame.height
-      window.setFrameTopLeftPoint(NSPoint(x: window.frame.minX, y: min(maximumTop, max(top, minimumTop))))
+  private func handle(_ name: String, _ args: NSHSurface.Object) throws {
+    if name == "mac_chat_ready" { publish(); return }
+    if name == "mac_chat_fit", let height = args["height"] as? Double, height.isFinite {
+      fit(height)
+      return
+    }
+    guard name == "mac_chat_action", !WindowVisibility.sessionLocked, ticket == args["ticket"] as? Int,
+          let action = args["action"] as? NSHSurface.Object else { throw NSHFailure.denied }
+    switch action["type"] as? String {
+    case "choose":
+      guard case .form(let form) = state, form.asksWho, let i = action["choice"] as? Int,
+            (0...form.batch.speakers.count).contains(i) else { throw NSHFailure.invalid }
+      let speakers = form.batch.speakers
+      choose(i == speakers.count ? .neither : .owner(WeChatForward.speakerKey(speakers[i])))
+    case "save":
+      guard case .form(let form) = state, form.canSave else { throw NSHFailure.invalid }
+      if form.asksName, let text = action["name"] as? String { rename(text) }
+      save()
+    case "close": close()
+    case "retry": retry()
+    default: throw NSHFailure.invalid
     }
   }
 
-  static func speakerHeight(_ form: WeChatImportForm) -> CGFloat {
-    27 * CGFloat(min(form.batch.speakers.count + 1, 5))
+  /// Match the measured NSH content and keep the top edge stationary when
+  /// choosing a speaker reveals the name field. Oversize lists remain scrollable.
+  private func fit(_ measured: CGFloat) {
+    let height = min(max(ceil(measured), 116), 480)
+    guard let window, abs(height - (window.contentView?.frame.height ?? 0)) > 0.5 else { return }
+    let top = window.frame.maxY
+    window.setContentSize(NSSize(width: Self.width, height: height))
+    if window.isVisible {
+      let screen = window.screen?.visibleFrame
+      let minimum = (screen?.minY ?? 0) + window.frame.height
+      window.setFrameTopLeftPoint(.init(x: window.frame.minX, y: min(screen?.maxY ?? top, max(top, minimum))))
+    }
   }
 
   static func suggestedName(_ form: WeChatImportForm) -> String {
@@ -198,168 +261,5 @@ import SwiftUI
     guard speakers.count > 3 else { return names }
     let count = Fmt.count(speakers.count)
     return L10n.text(zh: "\(names)等 \(count) 人", en: "\(names) and others (\(count) people)")
-  }
-}
-
-private struct WeChatImportCard: View {
-  @ObservedObject var model: WeChatImportWindow
-  /// False when the window only measures the card to learn its height.
-  var fillsWindow = true
-
-  var body: some View {
-    let content = VStack(alignment: .leading, spacing: 12) {
-      switch model.state {
-      case .loading, .saving:
-        ProgressView().controlSize(.small).frame(maxWidth: .infinity)
-      case .notChat:
-        message(L10n.text(zh: "这不是微信聊天记录", en: "This isn’t WeChat chat history."))
-      case .onlyMedia:
-        message(L10n.text(zh: "这批只有图片或视频，没有可存的文字",
-                          en: "This batch only contains photos or videos. There’s no text to save."))
-      case .form(let form):
-        formCard(form)
-      case .saved(let counts):
-        receipt(counts)
-      case .incomplete(let save, let persistedIDs):
-        retryCard(remaining: save.remainingRecords(persistedIDs: persistedIDs).count)
-      }
-    }
-    .padding(24)
-    .frame(width: WeChatImportWindow.width, alignment: .topLeading)
-    .fixedSize(horizontal: false, vertical: true)
-    .foregroundStyle(Palette.ink)
-    .tint(Palette.accent)
-    .font(.system(size: TextSize.body))
-    if fillsWindow {
-      content
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(Palette.paper)
-        .onExitCommand { model.close() }
-    } else {
-      content
-    }
-  }
-
-  private func title(_ text: String) -> some View {
-    Text(text).font(.system(size: TextSize.title, weight: .semibold))
-  }
-
-  private func message(_ text: String) -> some View {
-    VStack(alignment: .leading, spacing: 12) {
-      title(text)
-      HStack {
-        Spacer()
-        Button(L10n.text(zh: "关闭", en: "Close"), action: model.close)
-          .keyboardShortcut(.defaultAction)
-      }
-    }
-  }
-
-  private func formCard(_ form: WeChatImportForm) -> some View {
-    let count = form.batch.messages.count
-    let n = Fmt.count(count)
-    let range = timeRange(form.batch)
-    return VStack(alignment: .leading, spacing: 12) {
-      title(L10n.text(zh: "微信聊天记录 · \(n) 条 · \(range)",
-                      en: "WeChat chat history · \(n) \(count == 1 ? "message" : "messages") · \(range)"))
-      if form.asksWho {
-        VStack(alignment: .leading, spacing: 4) {
-          Text(L10n.text(zh: "哪位是你？", en: "Which name is yours?"))
-          ScrollView {
-            LazyVStack(spacing: 0) {
-              ForEach(form.batch.speakers.indices, id: \.self) { index in
-                let speaker = form.batch.speakers[index]
-                speakerRow(speaker, choice: .owner(WeChatForward.speakerKey(speaker)), current: form.choice)
-              }
-              speakerRow(L10n.text(zh: "都不是", en: "None of these"), choice: .neither, current: form.choice)
-            }
-          }
-          .frame(height: WeChatImportWindow.speakerHeight(form))
-        }
-      }
-      if form.asksName {
-        let label = L10n.text(zh: "聊天名称", en: "Chat name")
-        VStack(alignment: .leading, spacing: 4) {
-          Text(label)
-          TextField(label, text: Binding(get: {
-            form.enteredName ?? WeChatImportWindow.suggestedName(form)
-          }, set: model.rename))
-          .labelsHidden()
-        }
-      }
-      HStack(spacing: 8) {
-        Spacer()
-        Button(L10n.text(zh: "取消", en: "Cancel"), action: model.close)
-          .buttonStyle(.neutral).keyboardShortcut(.cancelAction)
-        Button(L10n.text(zh: "存入", en: "Save"), action: model.save)
-          .buttonStyle(.accent)
-          .keyboardShortcut(.defaultAction)
-          .disabled(!form.canSave)
-      }
-    }
-  }
-
-  private func speakerRow(_ speaker: String, choice: WeChatImportMemory.Choice,
-                          current: WeChatImportMemory.Choice?) -> some View {
-    let selected = choice == current
-    return Button { model.choose(choice) } label: {
-      HStack(spacing: 8) {
-        Image(systemName: selected ? "largecircle.fill.circle" : "circle")
-          .foregroundStyle(selected ? Palette.accent : Palette.muted)
-          .accessibilityHidden(true)
-        Text(speaker).lineLimit(1)
-        Spacer()
-      }
-      .frame(height: 27)
-      .contentShape(Rectangle())
-    }
-    .buttonStyle(.plain)
-    .accessibilityAddTraits(selected ? .isSelected : [])
-  }
-
-  private func receipt(_ counts: WeChatImportCounts) -> some View {
-    let saved = Fmt.count(counts.saved), skipped = Fmt.count(counts.skipped), previous = Fmt.count(counts.previous)
-    let previousText = L10n.text(zh: "\(previous) 条之前存过",
-                                 en: "\(previous) \(counts.previous == 1 ? "message" : "messages") already saved")
-    return VStack(alignment: .leading, spacing: 6) {
-      if counts.saved == 0 {
-        title(previousText)
-      } else {
-        title(L10n.text(zh: "已存入 \(saved) 条", en: "Saved \(saved) \(counts.saved == 1 ? "message" : "messages")"))
-        if counts.skipped > 0 {
-          Text(L10n.text(zh: "跳过 \(skipped) 条图片和视频",
-                         en: "Skipped \(skipped) \(counts.skipped == 1 ? "photo or video" : "photos and videos")"))
-        }
-        if counts.previous > 0 { Text(previousText) }
-      }
-    }
-    .accessibilityElement(children: .combine)
-  }
-
-  private func retryCard(remaining: Int) -> some View {
-    let count = Fmt.count(remaining)
-    return VStack(alignment: .leading, spacing: 12) {
-      Text(L10n.text(zh: "有 \(count) 条消息没能存入。",
-                     en: "Couldn’t save \(count) \(remaining == 1 ? "message" : "messages")."))
-        .foregroundStyle(Palette.attention)
-      HStack {
-        Spacer()
-        Button(L10n.text(zh: "重试", en: "Retry"), action: model.retry)
-          .buttonStyle(.accent)
-          .keyboardShortcut(.defaultAction)
-      }
-    }
-  }
-
-  private func timeRange(_ batch: WeChatForwardBatch) -> String {
-    let dates = batch.messages.map(\.time)
-    guard let first = dates.min(), let last = dates.max() else { return "" }
-    // No-break spaces, and a word joiner after the dash (a break is otherwise allowed there), keep the date and
-    // time range together when a long header wraps.
-    let joined = { (text: String) in text.replacingOccurrences(of: " ", with: "\u{00A0}") }
-    let start = joined(Fmt.dateTime(first))
-    guard first != last else { return start }
-    let end = joined(Calendar.current.isDate(first, inSameDayAs: last) ? ViewerFormat.clock(last) : Fmt.dateTime(last))
-    return "\(start)\u{00A0}–\u{2060}\u{00A0}\(end)"
   }
 }

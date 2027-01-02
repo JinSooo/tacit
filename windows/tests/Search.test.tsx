@@ -134,3 +134,17 @@ test("project names reflect the whole diary day, with a single read shared by ma
   await a.waitFor("id:segment-lamps", { state: "gone" });
   expect(a.texts()).not.toContain("纸灯工坊");
 });
+
+test("Mac arrow keys select the accessible result while leaving the query editable", async () => {
+  const a = await open("./Search.tsx", { platform: "macos", width: 1190, height: 1080 });
+  await a.type("id:search-query", "灯罩");
+  await a.submit("id:search-query");
+  await a.waitFor("id:hit-third");
+  for (let i = 0; i < 4; i++) await a.keyboard.press("ArrowDown");
+  const match = a.accessibility("id:hit-third");
+  expect(match?.selected).toBe(true);
+  expect(match?.name).toContain("灯罩");
+  await a.keyboard.press("ArrowUp");
+  expect(a.accessibility("id:hit-third")?.selected).toBe(false);
+  expect(a.value("id:search-query")).toBe("灯罩");
+});

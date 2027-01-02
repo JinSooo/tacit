@@ -1,3 +1,5 @@
+import { onMac } from "../bridge";
+import { MacBackend } from "./MacBackend";
 import { cleanup, computed, signal } from "nsh";
 import { api, RequestError } from "../api";
 import { captureStatus } from "../captureStatus";
@@ -15,6 +17,7 @@ export function Backend(p: { id?: string }) {
       /* The status poll will recover. */
     }
   }
+  if (onMac()) return <MacBackend local={() => <LocalBackend refresh={refresh} />} />;
   return (
     <SettingsRemoteBackend
       startWithInvite={p.id === "invite"}

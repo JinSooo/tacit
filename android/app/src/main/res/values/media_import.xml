@@ -1,4 +1,5 @@
 <resources>
+    <string name="media_attach_link">Attach media</string>
     <string name="media_attach">Attach images, audio or video</string>
     <string name="media_private_link">View private attachment</string>
     <string name="media_import">Import photos, audio or video</string>

@@ -1,8 +1,9 @@
 import { computed, signal } from "nsh";
 import { AGENT_SESSIONS } from "../../../packages/record/agent-tools";
-import { WINDOWS_WECHAT_SOURCE } from "../../../packages/record/desktop-sources";
+import { MAC_WECHAT_SOURCE, WINDOWS_WECHAT_SOURCE } from "../../../packages/record/desktop-sources";
 import { SourceBadge, SourceIcon } from "../SourceIcons";
 import { api } from "../api";
+import { invoke, onMac } from "../bridge";
 import { audioWords } from "../audioWords";
 import { audioInterruption } from "../captureStatus";
 import type { Source, StatusSnapshot } from "../backendTypes";
@@ -40,7 +41,7 @@ function SourceMark(p: { id: string }) {
   const id = p.id,
     lang = language();
   return id === "wechat" ? (
-    <SourceIcon app={{ source: WINDOWS_WECHAT_SOURCE }} lang={lang} size={28} />
+    <SourceIcon app={{ source: onMac() ? MAC_WECHAT_SOURCE : WINDOWS_WECHAT_SOURCE }} lang={lang} size={32} />
   ) : (
     <SourceBadge glyph={sourceGlyphs[id] ?? "plugs-connected"} />
   );
@@ -60,6 +61,7 @@ function sourceNames(lang: Lang): Record<Source, string> {
 
 export function sourceTitle(id: string | undefined, lang: Lang, snapshot?: StatusSnapshot) {
   return (
+    snapshot?.macSources?.[id ?? ""]?.title ??
     (sourceNames(lang) as Record<string, string>)[id ?? ""] ??
     AGENT_SESSIONS.find((tool) => tool.source === id)?.label ??
     snapshot?.extensionSources?.items.find((item) => item.id === id)?.name ??
@@ -105,6 +107,8 @@ function sourceStatus(id: Source, snapshot: StatusSnapshot, lang: Lang): SourceS
   const t = settingsWords(lang),
     s = stringsFor(lang),
     { settings, paused } = snapshot;
+  const native = snapshot.macSources?.[id];
+  if (native) return native;
   const pausedText = t.l("记录暂停中", "Recording paused");
   if (id === "audio") {
     // The Mac's line: an interruption first, then the first problem, then progress, then today's count.
@@ -208,6 +212,8 @@ function sourceStatus(id: Source, snapshot: StatusSnapshot, lang: Lang): SourceS
 const snapshot = () => status()!;
 
 export function Sources() {
+  // Installed plugins can change outside the app while Settings is closed.
+  if (onMac()) void invoke("mac_refresh_extensions").catch(() => {});
   const lang = language(),
     w = settingsWords(lang),
     tools = sessionState(),
@@ -226,7 +232,7 @@ export function Sources() {
     );
     const showActivity =
       activity.some((id) => matches(sourceNames(lang)[id])) ||
-      matches("屏幕和网页 截图识字 浏览器 Screen and web OCR Browser Chrome Edge Firefox");
+      matches("屏幕和网页 截图识字 浏览器 Screen and web OCR Browser Chrome Edge Firefox Safari");
     const showWeChat = matches(sourceNames(lang).wechat) || matches("微信 WeChat Weixin");
     const plugins = snapshot.extensionSources?.items.filter((item) => matches(item.name) || matches(item.id)) ?? [];
 
@@ -265,7 +271,7 @@ export function Sources() {
         openMatch={openMatch}
       />
       {selection().standardRows.length ? (
-        <Group rows title={l("对话", "Conversations")}>
+        <Group rows separated title={l("对话", "Conversations")}>
           <Each of={selection().standardRows} key={(id) => id}>
             {(id) => (
               <SourceRow
@@ -283,12 +289,12 @@ export function Sources() {
         </Group>
       ) : null}
       {selection().tools.length ? (
-        <Group rows title={sourceNames(lang)["agent-sessions"]}>
+        <Group rows separated title={sourceNames(lang)["agent-sessions"]}>
           <SessionToolRows info={tools} tools={selection().tools} explainScope />
         </Group>
       ) : null}
       {selection().showActivity ? (
-        <Group rows title={l("电脑活动", "Computer activity")}>
+        <Group rows separated title={l("电脑活动", "Computer activity")}>
           <Link
             to={{ page: "screenSources" }}
             title={l("屏幕和网页", "Screen and web")}
@@ -305,14 +311,14 @@ export function Sources() {
         </Group>
       ) : null}
       {selection().showWeChat || selection().plugins.length ? (
-        <Group rows title={l("数据源插件", "Source plugins")}>
+        <Group rows separated title={l("数据源插件", "Source plugins")}>
           {!selection().showWeChat ? null : snapshot().settings.wechatAdded ? (
             <SourceRow id="wechat" job={job} origin={l("内置", "Built in")} hint={wechatHint()} />
           ) : (
             <Setting
               leading={<SourceMark id="wechat" />}
               title={sourceNames(lang).wechat}
-              detail={sourceNotes(lang).wechat}
+              detail={snapshot().macWeChatNote ?? sourceNotes(lang).wechat}
             >
               <Button
                 label={w.addAndEnableSource}
@@ -399,7 +405,7 @@ function SourceRow(p: { id: Source; job: Job; origin?: string; hint?: string; ho
     state = computed(() => sourceStatus(p.id, snapshot(), lang));
   return (
     <Link
-      title={sourceNames(lang)[p.id]}
+      title={sourceTitle(p.id, lang, snapshot())}
       leading={<SourceMark id={p.id} />}
       to={{ page: "source", id: p.id }}
       attention={state().attention}
@@ -459,10 +465,11 @@ function BuiltInSource(p: { id: Source }) {
   const transcription = id === "audio" ? readTranscription() : undefined;
   const screenRun = signal<{ time: string; result: string }>();
   const state = computed(() => sourceStatus(id, snapshot(), lang));
+  const native = () => snapshot().macSources?.[id];
   const note = () =>
-    transcription?.value()?.settings.mode === "cloud"
+    transcription?.value()?.recordingNotice ?? native()?.note ?? (transcription?.value()?.settings.mode === "cloud"
       ? cloudNotice(lang, transcription.value()!.settings)
-      : sourceNotes(lang)[id];
+      : sourceNotes(lang)[id]);
   const result = () => (id === "screen" && !state().attention && screenRun() ? screenRun()!.result : state().result);
   const combine = () => id === "agent-sessions" && !state().attention;
   const paused = () => snapshot().paused && id !== "wechat";
@@ -483,7 +490,7 @@ function BuiltInSource(p: { id: Source }) {
       () => api.runSource(id),
       (next) => {
         applyStatus(next);
-        if (id !== "screen") return;
+        if (id !== "screen" || onMac()) return;
         const sent = next.screen.acceptedTotal - before;
         screenRun.set({ time: new Date().toISOString(), result: sent > 0 ? s.addedRecords(sent) : s.noNewRecords });
       },
@@ -495,7 +502,10 @@ function BuiltInSource(p: { id: Source }) {
         rows
         hint={
           id === "wechat"
-            ? l(
+            ? onMac() ? l(
+                "即使关闭自动记录，仍可在微信里多选消息，合并转发给 Tacit。",
+                "Even with automatic recording off, you can still select messages in WeChat and forward them together to Tacit.",
+              ) : l(
                 "即使关闭自动记录，仍可把微信合并转发出来的聊天（.zip）拖进 Tacit。",
                 "Even with automatic recording off, you can still drop a chat forwarded from WeChat (.zip) onto Tacit.",
               )
@@ -504,14 +514,41 @@ function BuiltInSource(p: { id: Source }) {
       >
         <Setting
           leading={<SourceMark id={id} />}
-          title={sourceNames(lang)[id]}
+          title={sourceTitle(id, lang, snapshot())}
           detail={[note(), download()].filter(Boolean).join("\n")}
         >
           <SourceSwitch id={id} job={job} />
         </Setting>
       </Group>
       {job.error() ? <Hint danger>{maintenanceErrorText(job.error(), lang)}</Hint> : null}
-      {!state().enabled ? null : id === "ocr" ? (
+      {!state().enabled ? null : native() ? (
+        native()?.permission || native()?.result || native()?.ran ? (
+          <Group rows>
+            {native()?.permission ? (
+              <Setting title={native()!.permission!}>
+                <Hint danger>{l("未授权", "Not granted")}</Hint>
+                <Button
+                  id="mac-grant-permission"
+                  disabled={job.busy()}
+                  label={l("授权…", "Grant access…")}
+                  onPress={() => void job.run(() => invoke("mac_permission", { source: id }))}
+                />
+              </Setting>
+            ) : null}
+            {result() && (!combine() || !native()?.ran) ? (
+              <Setting title={l("状态", "Status")}><Hint danger={state().attention}>{result()}</Hint></Setting>
+            ) : null}
+            {native()?.ran ? (
+              <Setting title={id === "agent-sessions" ? l("上次扫描", "Last scan") : t.lastRun}>
+                <Hint>{runInfo()}</Hint>
+                {native()?.canRun && !snapshot().paused ? (
+                  <Button id="run-source" disabled={job.busy() || state().running || !ready()} label={t.run} onPress={run} />
+                ) : null}
+              </Setting>
+            ) : null}
+          </Group>
+        ) : null
+      ) : id === "ocr" ? (
         snapshot().screenExclusionsBlocked ? (
           <Hint danger>{state().summary}</Hint>
         ) : snapshot().screen.ocrLanguage !== "chinese" ? (
@@ -564,9 +601,9 @@ function BuiltInSource(p: { id: Source }) {
           <Setting
             icon="magnifying-glass"
             id="search-wechat"
-            title={l("查找 Windows 微信对话", "Find WeChat conversations from Windows")}
+            title={onMac() ? l("查找 Mac 微信对话", "Find WeChat conversations from Mac") : l("查找 Windows 微信对话", "Find WeChat conversations from Windows")}
             detail={l("可搜聊天名、发言人或原话", "Search by chat, sender or exact words")}
-            onPress={() => searchSource(WINDOWS_WECHAT_SOURCE)}
+            onPress={() => searchSource(onMac() ? MAC_WECHAT_SOURCE : WINDOWS_WECHAT_SOURCE)}
           />
         </Group>
       ) : null}

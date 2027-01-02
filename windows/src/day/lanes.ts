@@ -2,6 +2,7 @@ import type { DayChapter, RecordSummary } from "../backendTypes";
 import type { Lang } from "../i18n";
 import type { TimeRange } from "../timeRanges";
 import { isWeChatSource } from "../../../packages/record/desktop-sources";
+import { graphemes } from "../../../packages/tacit-ui/search/highlight";
 import { clock, recordRange } from "./model";
 const laneOrder = ["screen", "browser", "agent", "terminal", "voice", "other"] as const;
 export type Lane = (typeof laneOrder)[number];
@@ -65,11 +66,23 @@ export function tickIntervals(span: number, width: number, lang: Lang) {
   return { major, minor: minor ?? major, inset: halfWidth(major) };
 }
 
-/** A title cut down to two or three characters doesn't tell which activity it is. A bar says as much, and pointing at it shows the title. */
-export function labelFits(title: string, width: number) {
+/** Canvas fillText(..., maxWidth) condenses the glyphs. Keep the type at
+ * its native width, and leave very short spans as bars with a tooltip. */
+export function chapterLabel(title: string, width: number, measure: (text: string) => number) {
   const room = width - 12;
-  const needed = [...title].reduce((sum, character) => sum + (character > "\u2e7f" ? 12 : 6.5), 0);
-  return room >= 28 && (room >= 54 || needed <= room);
+  if (room < 28) return "";
+  if (measure(title) <= room) return title;
+  if (room < 54) return "";
+  const parts = Array.from(graphemes(title), (g) => g.index);
+  let lo = 0,
+    hi = parts.length;
+  const prefix = (count: number) => title.slice(0, parts[count]).trimEnd() + "…";
+  while (hi - lo > 1) {
+    const mid = Math.floor((lo + hi) / 2);
+    if (measure(prefix(mid)) <= room) lo = mid;
+    else hi = mid;
+  }
+  return lo >= 3 ? prefix(lo) : "";
 }
 
 export function matchesLane(record: RecordSummary, lane: Lane | undefined) {

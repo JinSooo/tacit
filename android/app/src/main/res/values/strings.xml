@@ -366,7 +366,7 @@
     <string name="recording_resume_title">Recording stopped</string>
     <string name="recording_resume_body">Tap to keep recording</string>
     <string name="recording_notifications_off">Recording notification is off</string>
-    <string name="recording_off">Not recording</string>
+    <string name="recording_off">Recording is off</string>
     <string name="recording_restart_hint">If the phone restarts or the system stops recording, open Tacit again to resume recording.</string>
     <string name="recording_save_failed">Couldn\'t save the recording. Check your storage and try again.</string>
     <string name="recording_speaker_playing">Recording is paused while audio plays through the phone speaker</string>
@@ -421,6 +421,13 @@
     <string name="save_failed">Couldn\'t save. Try again.</string>
     <string name="saved">Saved</string>
     <string name="scan_mac_qr">Scan the QR code on your computer</string>
+    <string name="ask_records">Ask</string>
+    <string name="ask_prompt">What are you looking for?</string>
+    <string name="ask_local_search">Enter words you remember to find the original text on this phone.</string>
+    <string name="ask_mobile_scope">Conversations on this phone</string>
+    <string name="ask_desktop_scope">Records on your computer</string>
+    <string name="search_records">Search records</string>
+    <string name="timeline_jump">Jump to a time</string>
     <string name="search">Search</string>
     <string name="search_no_results">No results on this phone</string>
     <string name="search_history_incomplete">No matches on this phone yet. Some history hasn’t synced.</string>
@@ -498,6 +505,10 @@
     <string name="cloud_transcription_response">The provider did not return a transcript. Check the service address and model.</string>
     <string name="cloud_transcription_network">Could not connect. Check your internet connection and try again.</string>
     <string name="speech_models_hint">Speech models detect speech and transcribe it on your phone.</string>
+    <string name="transcription_method">Transcription service</string>
+    <string name="settings_on_device">On this phone</string>
+    <string name="settings_archive">Archive and backup</string>
+    <string name="settings_audio_expires">Saved transcripts remain after the audio expires.</string>
     <string name="speech_transcription">Speech transcription</string>
     <string name="status_unknown">Couldn\'t check</string>
     <string name="stop">Stop</string>
@@ -548,7 +559,7 @@
     <string name="today">Today</string>
     <string name="today_at">Today at %1$s</string>
     <string name="transcribe_this_clip">Transcribe this</string>
-    <string name="turn_on">Turn on</string>
+    <string name="turn_on">Start recording</string>
     <string name="undo">Undo</string>
     <string name="undo_failed">Couldn\'t undo. Try again later.</string>
     <string name="untranscribed_already_removed">This recording was already removed</string>
@@ -845,6 +856,13 @@
     <string name="screen_text_expired">Screen text is kept for 2 days. The app, title and duration remain.</string>
     <string name="copy_conversation">Copy entire conversation</string>
     <string name="share_conversation">Share conversation</string>
+    <string name="find_conversation">Find in conversation</string>
+    <string name="find_prompt">Find</string>
+    <string name="find_close">Close find</string>
+    <string name="find_previous">Previous match</string>
+    <string name="find_next">Next match</string>
+    <string name="find_match">Match %1$s of %2$s</string>
+    <string name="share_preview_done">Done</string>
     <string name="share_preview">Share preview</string>
     <string name="conversation_jump_time">Jump to a time</string>
     <string name="share_summary_only">Summary</string>

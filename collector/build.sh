@@ -118,6 +118,7 @@ mkdir -p "$APP/Contents/Frameworks"
 LIB="vendor/sherpa-onnx-v2.0.1-osx-arm64-shared-no-tts-lib/lib"
 for lib in "$LIB"/*.dylib; do cp -L "$lib" "$APP/Contents/Frameworks/"; done
 cp vendor/whisper/libtacit_whisper.dylib "$APP/Contents/Frameworks/"
+cp .build/nsh/release/libtacit_mac_ui.dylib "$APP/Contents/Frameworks/"
 cp vendor/qwen/libtacit_qwen.dylib "$APP/Contents/Frameworks/"
 mkdir -p "$APP/Contents/Resources/licenses"
 cp vendor/whisper/whisper-cpp-LICENSE.txt "$APP/Contents/Resources/licenses/"

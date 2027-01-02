@@ -1,10 +1,20 @@
-import { Image, View } from "nsh";
-import { invoke } from "../bridge";
+import { Image, View, nativeComponent } from "nsh";
+import { invoke, onMac } from "../bridge";
 import { present, t } from "../session";
 import { Modal } from "../ui/Controls";
 import { read, visible } from "../useResource";
 
-export function VisualPreview(p: { id: string }) {
+const Frame = nativeComponent<{ content: { page: string; id: string } }>("tacit.system", { props: ["content"] });
+
+export function VisualPreview(p: { id: string; source?: string }) {
+  if (onMac()) {
+    if (p.source !== "mac.screen") return null;
+    const file = read(() => invoke<boolean>("mac_frame_exists", { id: p.id }), { key: () => p.id, enabled: visible });
+    return <>{file.value() && visible() ? (
+      <Frame content={{ page: "frame", id: p.id }} style={{ width: "100%", height: 240 }} />
+    ) : null}</>;
+  }
+  if (p.source === "mac.screen") return null;
   const image = read(() => invoke<string | null>("visual_preview", { id: p.id }), {
     key: () => p.id,
     enabled: visible,

@@ -37,7 +37,7 @@ const host = testHost("timeline", {
     if (path.startsWith("/v1/settings/mcp") && (args.query as Record<string, string>)?.backend_generation === undefined) {
       return { status: 403, body: {} };
     }
-    if (params.remote && path.startsWith("/v1/settings/mcp")) {
+    if (params.remote && (path.startsWith("/v1/settings/mcp") || (params.mac && path === "/v1/settings/agents"))) {
       result.set("unexpected local call");
       return { status: 403, body: {} };
     }
@@ -102,7 +102,7 @@ const host = testHost("timeline", {
     if (grant === args.draft) result.set("cancelled draft");
   },
 });
-connect(host.transport);
+connect({ ...host.transport, params });
 function App() {
   const ready = initialize(false);
   settings("ai");

@@ -1,14 +1,26 @@
 import AppKit
 
-/// 关掉的主窗口不会释放。它的页面在关窗、最小化或完全被遮住后暂停刷新，重新露出时补一轮。
+/// 关窗时释放阅读引擎。最小化或被完全遮住时，页面暂停刷新，重新露出时补一轮。
 @MainActor enum WindowVisibility {
   private static let refresh = WindowRefresh()
-  static var visible: Bool { refresh.visible }
+  static var visible: Bool { refresh.visible && !sessionLocked }
+  enum Obstruction: Hashable { case lock, sleep, screen, session }
+  private static var obstructions: Set<Obstruction> = []
+  static var sessionLocked: Bool { !obstructions.isEmpty }
+  static func obstruct(_ reason: Obstruction, active: Bool) {
+    if active { obstructions.insert(reason) } else { obstructions.remove(reason) }
+  }
   static var onChange: ((Bool) -> Void)?
 
   static func update(_ window: NSWindow) {
     let next = window.isVisible && !window.isMiniaturized && window.occlusionState.contains(.visible)
-    guard next != visible else { return }
+    publish(next)
+  }
+
+  static func close() { publish(false) }
+
+  private static func publish(_ next: Bool) {
+    guard next != refresh.visible else { return }
     refresh.setVisible(next)
     onChange?(next)
   }

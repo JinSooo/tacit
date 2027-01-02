@@ -2,7 +2,14 @@ import AudioStore
 import CollectorCore
 import Foundation
 
-/// Read-only access to the audio belonging to the viewer's current backend.
+@MainActor extension ViewerStore {
+  func canUseKeptRecording(on route: HubBinding.Route) -> Bool {
+    canManageBackend && api.currentBinding == route && !WindowVisibility.sessionLocked &&
+      (route.remote == nil || remoteBackend?.channel == .direct)
+  }
+}
+
+/// Only the recording directory belonging to the viewer's current backend.
 struct ConversationAudioSource {
   let scope: @Sendable () throws -> (devices: Set<String>, storage: AudioStore?)
 

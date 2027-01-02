@@ -2,6 +2,57 @@ import java.security.MessageDigest
 
 plugins { id("com.android.application"); id("org.jetbrains.kotlin.android"); id("org.jetbrains.kotlin.plugin.compose") }
 
+// NSH runs the same local bytecode and release engine in both variants.
+val tacitNdk = "28.2.13676358"
+val ndk = androidComponents.sdkComponents.sdkDirectory.map { it.dir("ndk/$tacitNdk") }
+val nshRuntime = layout.buildDirectory.dir("generated/nshRuntime")
+val nshAssets = layout.buildDirectory.dir("generated/nshAssets")
+val mobileRoot = rootProject.projectDir.parentFile
+val bun = File(System.getProperty("user.home"), ".bun/bin/bun").takeIf { it.isFile }?.path ?: "bun"
+val prepareNsh by tasks.registering(Exec::class) {
+    workingDir(mobileRoot)
+    inputs.files("../../scripts/nsh-sdk.ts", "../../scripts/mobile-ui.ts")
+    inputs.file("../../scripts/mobile-runtime.ts")
+    inputs.files("../../native/nsh-mobile/Cargo.toml", "../../native/nsh-mobile/Cargo.lock",
+        "../../native/nsh-mobile/src/lib.rs")
+    inputs.property("ndkVersion", tacitNdk)
+    outputs.dir(nshRuntime)
+    doFirst { environment("ANDROID_NDK_HOME", ndk.get().asFile.absolutePath) }
+    commandLine(bun, "scripts/mobile-ui.ts", "android", nshRuntime.get().asFile)
+}
+// Package the SDK bindings as a library. Their version gates live in helpers
+// (SafeInsets, Skew, WindowSetup) outside the app's own Android source sets.
+val nshSdk = androidComponents.sdkComponents
+val compileNshBindings by tasks.registering(JavaCompile::class) {
+    dependsOn(prepareNsh)
+    source(nshRuntime.map { it.dir("java") })
+    classpath = files(nshSdk.bootClasspath)
+    destinationDirectory.set(layout.buildDirectory.dir("nsh/classes"))
+    options.release.set(17)
+    options.encoding = "UTF-8"
+}
+val nshBindings by tasks.registering(Jar::class) {
+    from(compileNshBindings.flatMap { it.destinationDirectory })
+    archiveFileName.set("nsh-bindings.jar")
+    destinationDirectory.set(layout.buildDirectory.dir("nsh/libs"))
+}
+
+val compileReader by tasks.registering(Exec::class) {
+    workingDir(mobileRoot)
+    inputs.files("../../scripts/nsh-sdk.ts", "../../scripts/mobile-ui.ts")
+    inputs.files(fileTree("../../packages/tacit-ui") {
+        include("mobile/**", "reading/**", "theme/**", "search/**")
+        exclude("**/.nsh/**", "**/node_modules/**")
+    })
+    inputs.file("../../packages/record/agent-tools.ts")
+    inputs.files(fileTree("../../windows/src/assets") { include("sources/*.svg", "logos/*.svg", "logos/*.png") })
+    inputs.files("../../native/nsh-mobile/LICENSE-APACHE", "../../windows/src/assets/logos/LICENSE",
+        "src/main/assets/licenses/phosphor/LICENSE.txt", "src/main/res/drawable/src_device_mobile.xml",
+        "src/main/res/drawable/src_chat_circle_dots.xml", "src/main/res/drawable/src_terminal_window.xml")
+    outputs.dir(nshAssets)
+    commandLine(bun, "scripts/mobile-ui.ts", "build", nshAssets.get().dir("nsh").asFile)
+}
+
 val ocrFiles by configurations.creating { isCanBeConsumed = false; isTransitive = false }
 val ocrDigests = mapOf(
     "chi_sim" to "a5fcb6f0db1e1d6d8522f39db4e848f05984669172e584e8d76b6b3141e1f730",
@@ -30,13 +81,15 @@ val releasePassword: String? = if (releaseKeystore.isFile) providers.exec {
 android {
     namespace = "top.jinso.tacit"
     compileSdk = 35
-    ndkVersion = "28.2.13676358"
+    ndkVersion = tacitNdk
     externalNativeBuild.cmake {
         path = file("src/main/cpp/CMakeLists.txt")
         version = "3.22.1"
     }
     sourceSets.getByName("main").assets.srcDir("../../native/qwen/licenses")
     sourceSets.getByName("main").assets.srcDir(ocrAssets)
+    sourceSets.getByName("main").assets.srcDir(nshAssets)
+    sourceSets.getByName("main").jniLibs.srcDir(nshRuntime.map { it.dir("jni") })
     defaultConfig {
         applicationId = "top.jinso.tacit"
         minSdk = 28
@@ -86,13 +139,14 @@ tasks.withType<Test>().configureEach {
         "../../packages/model-settings/openai-presets.json").withPathSensitivity(PathSensitivity.RELATIVE)
 }
 
-tasks.named("preBuild").configure { dependsOn(prepareMediaOcr) }
+tasks.named("preBuild").configure { dependsOn(prepareMediaOcr, prepareNsh, compileReader) }
 
 dependencies {
     implementation("cz.adaptech.tesseract4android:tesseract4android:4.9.0")
     ocrDigests.keys.forEach { language ->
         ocrFiles("org.tesseract-ocr.tessdata-fast:$language:88169441a5a6de8aa40939d709b3db1ab4270774@traineddata")
     }
+    implementation(files(nshBindings))
     implementation(files("libs/sherpa-onnx-2.0.1-qnn-arm64.aar"))
     implementation("org.apache.commons:commons-compress:1.28.0")
     implementation("androidx.core:core-ktx:1.15.0")

@@ -1,6 +1,7 @@
 import { signal } from "nsh";
 import { api } from "../api";
-import type { DistillRequest } from "../backendTypes";
+import { invoke, onMac } from "../bridge";
+import type { DistillRequest, StatusSnapshot } from "../backendTypes";
 import { formatTime } from "../i18n";
 import { isModelErrorCode, modelErrorText } from "../modelStatus";
 import { shiftDay, toDayKey } from "../dates";
@@ -92,6 +93,12 @@ export function CatchUp() {
     if (memory.jobs()[task]?.running) return;
     setCatchUpJob(task, { running: true });
     try {
+      if (onMac() && task !== "backfill") {
+        // The collector also queues the summary after "Read again".
+        update(await invoke<StatusSnapshot>("mac_maintenance", { task }));
+        setCatchUpJob(task, { running: false });
+        return;
+      }
       const receipt = await operation();
       if (receipt?.accepted && generation() === memory.owner) changed();
       setCatchUpJob(task, { receipt: receipt || undefined });
@@ -128,10 +135,11 @@ export function CatchUp() {
     start: () => Promise<void | CatchUpReceipt>,
     summary?: () => DistillRequest | undefined,
   ) {
+    const native = () => status()?.maintenance?.[task];
     const job = () => memory.jobs()[task],
       receipt = () => job()?.receipt;
     const disabled = () =>
-      !ready() ||
+      !ready() || !!native()?.running || (onMac() && task !== "backfill" && status()?.extensionSources?.available === false) ||
       !!job()?.running ||
       (task === "backfill" &&
         ((!!summary?.() && inProgress(summary()!)) || !canEdit() || !from() || !to() || from() > to() || to() > today));
@@ -144,7 +152,7 @@ export function CatchUp() {
             onPress={() => {
               if (!disabled()) void run(task, start);
             }}
-            label={job()?.running ? l("进行中…", "In progress…") : verb}
+            label={job()?.running || native()?.running ? l("进行中…", "In progress…") : verb}
           />
         </Setting>
         {task === "backfill" ? (
@@ -171,9 +179,11 @@ export function CatchUp() {
         ) : null}
         {job()?.error ? (
           <Hint danger>{job()?.error}</Hint>
+        ) : native()?.text ? (
+          <Hint>{native()?.text}</Hint>
         ) : receipt() ? (
           <Hint danger={!!receipt()?.failed.length || !!receipt()?.summaryError}>{importStatus(receipt()!)}</Hint>
-        ) : job() && !job()?.running && !summary?.() && task !== "backfill" ? (
+        ) : !onMac() && job() && !job()?.running && !summary?.() && task !== "backfill" ? (
           <Hint>{l("导入完成", "Import finished")}</Hint>
         ) : null}
         {job()?.running && task !== "backfill" ? (

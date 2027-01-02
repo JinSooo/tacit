@@ -54,6 +54,7 @@ import top.jinso.tacit.data.ReviewedRecordDeletion
 import top.jinso.tacit.data.DiagnosticButton
 import top.jinso.tacit.data.Vault
 import top.jinso.tacit.sources.Sources
+import top.jinso.tacit.ui.components.PhIcons
 import top.jinso.tacit.ui.components.*
 
 internal fun recordTitle(title: String, source: String, strings: UiStrings): String =
@@ -78,13 +79,18 @@ internal fun recordDeletionMessage(source: String, impact: DeletionImpact, strin
 }
 
 internal fun copyRecordText(context: Context, body: String, sensitive: Boolean) {
+    val clip = recordTextClip(context, body, sensitive)
+    context.getSystemService(ClipboardManager::class.java).setPrimaryClip(clip)
+}
+
+internal fun recordTextClip(context: Context, body: String, sensitive: Boolean): ClipData {
     val clip = ClipData.newPlainText(context.getString(R.string.app_name), body)
     if (sensitive && Build.VERSION.SDK_INT >= 33) {
         clip.description.extras = PersistableBundle().apply {
             putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
         }
     }
-    context.getSystemService(ClipboardManager::class.java).setPrimaryClip(clip)
+    return clip
 }
 
 /** False when the system refuses the hand-off, for example a conversation too long to pass between apps. */
@@ -272,14 +278,31 @@ internal fun recordReadingText(original: String, correction: String?, rendered: 
 @Composable
 internal fun DetailInfo(source: String, start: Long, end: Long?, private: Boolean, title: String) {
     val format = uiFormat()
-    RecordByline(
-        source, format.sourceName(source).takeUnless { it == title },
-        format.detailTimeRange(start, end, format.inAnotherYear(start)),
-        end?.takeIf { it > start }?.let {
-            if (isConversation(source)) format.recordingDuration(it - start) else format.durationLabel(it - start)
-        },
-        private = private,
-    )
+    val name = format.sourceName(source).takeUnless { it == title }
+    val time = format.searchTime(start, format.inAnotherYear(start), end)
+    val duration = end?.takeIf { it > start }?.let {
+        if (isConversation(source)) format.recordingDuration(it - start) else format.durationLabel(it - start)
+    }
+    if (source != Sources.AUDIO) {
+        RecordByline(source, name, time, duration, private = private)
+        return
+    }
+    // Keep the recording range together on the left. The whole source line
+    // wraps underneath it before the clock or the privacy mark is squeezed.
+    FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
+        verticalArrangement = Arrangement.spacedBy(4.dp), itemVerticalAlignment = Alignment.CenterVertically) {
+        val clock = remember(time) { clockStart.find(time)?.range?.first?.takeIf { it > 0 } }
+        ReadingText(time, Modifier.padding(end = 8.dp), style = clockStyle, color = tacitColors.muted, breakAt = clock)
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), itemVerticalAlignment = Alignment.CenterVertically) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                if (private) PrivacyLock()
+                Icon(PhIcons.Phone, if (name == null) format.sourceName(source) else null,
+                    Modifier.size(16.dp), tint = tacitColors.muted)
+                name?.let { Caption(it) }
+            }
+            duration?.let { Caption(if (name == null) it else "· $it") }
+        }
+    }
 }
 
 private val clockStart = Regex("""[0-9]{1,2}:[0-9]{2}""")

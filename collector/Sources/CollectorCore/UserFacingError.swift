@@ -9,6 +9,13 @@ public struct HubError: LocalizedError {
   public let status: Int
   public let reason: Reason
   private let serviceMessage: String?
+  /// The renderer can map fixed backend error codes. Never forward a raw diagnostic.
+  package var readerErrorCode: String? {
+    guard let code = serviceMessage, (1...64).contains(code.utf8.count),
+          code.utf8.allSatisfy({ (97...122).contains($0) || $0 == 95 || (48...57).contains($0) })
+    else { return nil }
+    return code
+  }
   fileprivate let localizedMessage: String?
 
   /// 来自后台的原文，显示前要经过可展示检查。

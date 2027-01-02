@@ -7,5 +7,5 @@
     "resolveJsonModule": true,
     "noFallthroughCasesInSwitch": true
   },
-  "include": ["App.tsx", "tests/**/*.tsx"]
+  "include": ["App.tsx", "Mac.tsx", "tests/**/*.tsx"]
 }

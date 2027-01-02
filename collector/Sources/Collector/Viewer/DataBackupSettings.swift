@@ -82,7 +82,7 @@ private struct DataBackupSheet: View {
   }
 }
 
-private enum DataBackup {
+enum DataBackup {
   enum Result: Sendable {
     case success(path: String, records: Int)
     case changed, exists, invalidDestination, timeout, failed

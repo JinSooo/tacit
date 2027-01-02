@@ -1,4 +1,5 @@
 import { cleanup, computed, signal } from "nsh";
+import { onMac } from "../bridge";
 import { VoiceEditor, voiceReview } from "./FamiliarVoices";
 import { ulid } from "../../../packages/record/identity";
 import {
@@ -90,7 +91,7 @@ export function LineEditor(p: { edit: LineEdit; opening: HistoryRecord }) {
   const normal = computed(() => (naming ? normalizeParticipantName(input()) : normalizedLineText(input())));
   const composing = signal(false);
   const local = () => naming && !p.opening.sync_copy && p.opening.sensitivity !== "private" &&
-    !target().record.segment_cut && p.opening.source === "windows.audio";
+    !target().record.segment_cut && p.opening.source === (onMac() ? "mac.audio" : "windows.audio");
   const voice = voiceReview(target, () => local() && !gone() && !needsRefresh(), () => normal() ?? undefined);
   const failedVoice = signal(false);
   const written = signal<{ name: string; revision: string }>();

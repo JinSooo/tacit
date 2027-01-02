@@ -1,3 +1,4 @@
+import { invoke, onMac } from "../bridge";
 import { copyText } from "../ui/clipboard";
 import { signal, View } from "nsh";
 import { api } from "../api";
@@ -12,6 +13,7 @@ import { reportWords } from "./words";
 export function IssueReport(p: { request: ReportRequest }) {
   const r = p.request;
   const data = read(async () => {
+    if (onMac()) return invoke<Share>("mac_issue", { category: r.category, from: +r.from, to: +r.to });
     const context = await api.reportContext(+r.from, +r.to).catch(() => ({ buttons: [], incomplete: true }));
     return makeShare(r.category, context, r.from, r.to, "unresolved", lang());
   });

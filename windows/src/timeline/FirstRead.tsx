@@ -1,11 +1,11 @@
-import { effect, signal } from "nsh";
+import { effect, signal, View } from "nsh";
 import { AGENT_TOOLS } from "../../../packages/record/agent-tools";
 import { api } from "../api";
 import { preference, remember } from "../appearance";
 import type { AuditRead } from "../backendTypes";
 import type { Lang } from "../i18n";
 import { canQuote, lang, overlays, route, settings, t } from "../session";
-import { Button, Group, Hint, Row, ServiceIcon } from "../ui/Controls";
+import { Button, Hint, Label, Row, ServiceIcon } from "../ui/Controls";
 import { read, visible } from "../useResource";
 import { firstAgentRead, firstReadDetail } from "./notice";
 
@@ -36,23 +36,25 @@ export function FirstRead(p: { count?: number; yields: boolean; atTop: boolean }
   return (
     <>
       {showing() && current() ? (
-        <Group
-          id="first-read"
-          title={t(tool() + " 第一次来查你的记录了", tool() + " looked up your records for the first time")}
-        >
-          <Row wrap>
-            <ServiceIcon id="tacit" size={30} />
-            <Hint>{firstReadDetail(current()!, lang())}</Hint>
-            <Button
-              kind="link"
-              label={t("查看这次请求", "View the request")}
-              onPress={() => {
-                remember(key, "1");
-                settings("privacy", { page: "audit" });
-              }}
-            />
-          </Row>
-        </Group>
+        <Row gap={8}>
+          <ServiceIcon id="tacit" size={24} />
+          <View testID="first-read" style={{ flex: 1 }}>
+            <Label bold>
+              {t(tool() + " 第一次来查你的记录了", tool() + " looked up your records for the first time")}
+            </Label>
+            <Row gap={2} wrap>
+              <Hint>{firstReadDetail(current()!, lang())}</Hint>
+              <Button
+                kind="link"
+                label={t("查看这次请求", "View the request")}
+                onPress={() => {
+                  remember(key, "1");
+                  settings("privacy", { page: "audit" });
+                }}
+              />
+            </Row>
+          </View>
+        </Row>
       ) : null}
     </>
   );

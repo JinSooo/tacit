@@ -5,6 +5,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
@@ -41,6 +42,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -187,6 +189,7 @@ internal fun ConversationDetail(
     val format = uiFormat()
     val strings = uiStrings()
     val ordered = remember(records) { records.sortedWith(compareBy({ it.start }, { it.id })) }
+    val find = remember(ordered) { ConversationFind() }
     val audio = remember(app) { AudioController(app) }
     val audioChanges by audio.changes.collectAsState()
     val changes by vault.changes.collectAsState()
@@ -205,14 +208,19 @@ internal fun ConversationDetail(
     val content = loaded?.getOrNull()
     // The summary and its current source IDs can be shown before the audio ledger finishes rendering.
     val transcripts = content?.transcripts
-    val rendered by produceState<RenderedConversation?>(null, transcripts, audioChanges) {
-        if (transcripts == null) return@produceState
-        value = withContext(Dispatchers.IO) {
-            val originals = transcripts.filter { it.record.source == Sources.AUDIO }
-                .associate { it.record.id to it.record.body }
-            val details = if (originals.isEmpty()) emptyMap()
-                else runCatching { audio.transcriptDetails(originals).get() }.getOrDefault(emptyMap())
-            RenderedConversation(transcripts, details, readableConversation(transcripts, details), audioChanges)
+    val rendered by produceState<RenderedConversation?>(null, audioChanges) {
+        // Start preparing the reading as soon as the text is published. Waiting
+        // for the next composition adds a frame to every cold detail open.
+        val version = audioChanges
+        snapshotFlow { loaded?.getOrNull()?.transcripts }.collectLatest { lines ->
+            if (lines == null) return@collectLatest
+            value = withContext(Dispatchers.IO) {
+                val originals = lines.filter { it.record.source == Sources.AUDIO }
+                    .associate { it.record.id to it.record.body }
+                val details = if (originals.isEmpty()) emptyMap()
+                    else runCatching { audio.transcriptDetails(originals).get() }.getOrDefault(emptyMap())
+                RenderedConversation(lines, details, readableConversation(lines, details), version)
+            }
         }
     }
     val reading = rendered?.takeIf { it.transcripts == transcripts }
@@ -277,7 +285,17 @@ internal fun ConversationDetail(
     }
     val active = LocalContentActive.current
     preview?.takeIf { currentContent != null && active }?.let { shown ->
-        ConversationShareDialog(shown, hasPrivate, dismiss = { preview = null }, enabled = canExport) { body ->
+        ConversationShareDialog(shown, hasPrivate, dismiss = { preview = null }, enabled = canExport, copy = { body ->
+            // A live correction, removal or relisten also invalidates a selected copy.
+            if (sharePreview() != shown) {
+                preview = null
+                notify(strings.text(R.string.operation_failed))
+                false
+            } else {
+                copyRecordText(context, body, hasPrivate)
+                true
+            }
+        }) { body ->
             preview = null
             // A correction, removal or relisten can arrive between opening the dialog and tapping Share.
             if (sharePreview() != shown || !shareRecordText(context, body)) notify(strings.text(R.string.operation_failed))
@@ -300,9 +318,14 @@ internal fun ConversationDetail(
                     copied = true
                 }) { CopyCheckIcon(copied, strings.text(R.string.copy_conversation)) }
                 IconButton(enabled = canExport, onClick = {
+                    player.stop()
+                    find.change(if (find.query == null) target?.query.orEmpty().takeUnless { find.used }.orEmpty() else null)
+                }) { Icon(PhIcons.Search, strings.text(R.string.find_conversation), Modifier.size(21.dp)) }
+                IconButton(enabled = canExport, onClick = {
+                    player.stop()
                     preview = sharePreview()
                     if (preview == null) notify(strings.text(R.string.conversation_unavailable))
-                }) { Icon(PhIcons.Share, strings.text(R.string.share_conversation)) }
+                }) { Icon(PhIcons.Send, strings.text(R.string.share_conversation), Modifier.size(22.dp)) }
             }
         }
         // Loading → the conversation as a cross-fade; the loading line itself only shows after a noticeable wait.
@@ -316,14 +339,16 @@ internal fun ConversationDetail(
                         refresh++
                     })
                 }
-                else -> ConversationReading(current, reading, player, target, vault, audio, onSelect, notify, edits,
-                    current.vaultVersion == changes, app.prefs.editHints, scope, mixed, onCut, onRefresh = { refresh++ },
-                    onExclude = { excluding = it },
-                    relatedMedia = {
-                        if (onOpenMedia != null && current.vaultVersion == changes && !edits.active) {
-                            RelatedMediaLinks(app, current.transcripts.map { it.record.id }, hasPrivate, onOpenMedia, currentReading)
-                        }
-                    })
+                else -> Column {
+                    ConversationReading(current, reading, player, target, vault, audio, onSelect, notify, edits,
+                        current.vaultVersion == changes, app.prefs.editHints, scope, mixed, onCut, onRefresh = { refresh++ },
+                        onExclude = { excluding = it }, find = find,
+                        relatedMedia = {
+                            if (onOpenMedia != null && current.vaultVersion == changes && !edits.active) {
+                                RelatedMediaLinks(app, current.transcripts.map { it.record.id }, hasPrivate, onOpenMedia, currentReading)
+                            }
+                        })
+                }
             }
         }
     }
@@ -347,6 +372,7 @@ internal fun ConversationReading(
     onCut: ((SegmentSelection) -> Unit)?,
     onRefresh: () -> Unit,
     onExclude: (Set<String>) -> Unit,
+    find: ConversationFind? = null,
     relatedMedia: @Composable () -> Unit = {},
 ) {
     val format = uiFormat()
@@ -375,7 +401,34 @@ internal fun ConversationReading(
     val ready = reading != null && currentVersion
     val opening = if (request != null && ready && active) remember(request, content) { request.resolve(content) } else null
     val highlight = opening ?: heldHighlight
-    val showRaw = rawSelected || opening != null
+    val lookup = find?.query?.trim().orEmpty()
+    val finding = lookup.isNotEmpty() && currentVersion
+    val turns = reading?.paragraphs.orEmpty()
+    var findAnchor by remember(content) { mutableStateOf<ConversationPointSource?>(null) }
+    var browsed by remember(content) { mutableStateOf(false) }
+    if (find?.query != null) {
+        LaunchedEffect(lookup) {
+            findAnchor = null
+            browsed = false
+        }
+        if (finding) {
+            val dragged by listState.interactionSource.collectIsDraggedAsState()
+            if (dragged && !browsed) SideEffect { browsed = true }
+        }
+    }
+    // Bring the same sentence back into the reading layout. A manual scroll or
+    // a sentence omitted there must keep its position in the original lines.
+    val closing = find?.query == null && (findAnchor != null || browsed)
+    val paragraph = if (closing && !rawSelected && !browsed && currentVersion && findAnchor != null) {
+        turns.indexOfFirst { turn -> turn.sentences.any { it.source == findAnchor } }
+    } else -1
+    val showRaw = rawSelected || opening != null || finding || (closing && paragraph < 0)
+    if (closing) SideEffect {
+        if (paragraph >= 0) listState.requestScrollToItem(1 + paragraph, -listState.layoutInfo.viewportSize.height / 4)
+        else rawSelected = true
+        findAnchor = null
+        browsed = false
+    }
     val ink = Modifier.transcriptInk(showRaw)
     var draft by edits.line
     var savingLine by remember(conversationId) { mutableStateOf(false) }
@@ -499,7 +552,6 @@ internal fun ConversationReading(
         SpeakerPicker(pick, savingSpeaker, ::speakerTitle, ::saveSpeaker, onDismiss = { speakerPick = null })
     }
 
-    val turns = reading?.paragraphs.orEmpty()
     val chapters = remember(reading, content.summary, showRaw) {
         if (showRaw || reading == null || content.summary != null) emptyList()
         else conversationChapters(turns, transcripts, reading.details)
@@ -529,13 +581,44 @@ internal fun ConversationReading(
         }
     } else null
 
+    // The deep link's version guard above remains in force during local find.
+    // Only search the displayed originals, never stale revisions or other talks.
+    val initial = target.takeUnless { find?.used == true }
+    var currentMatch by remember(lookup, originalLines) { mutableIntStateOf(-1) }
+    if (find?.query != null && active && !edits.active) {
+        BackHandler { find.change(null) }
+        var found by remember(lookup, originalLines, format, currentVersion) { mutableStateOf<List<Int>?>(null) }
+        LaunchedEffect(lookup, originalLines, format, currentVersion) {
+            if (!finding) return@LaunchedEffect
+            delay(80)
+            found = withContext(Dispatchers.Default) {
+                conversationMatches(originalLines.size, lookup) { index ->
+                    ensureActive()
+                    val row = originalLines[index]
+                    originalLineText(row.transcript.displayLine(row.lineIndex),
+                        if (row.transcript.alias(row.lineIndex)?.name == null) format.lang else AppLang.ZH, strings, format)
+                }
+            }
+        }
+        ConversationFindBar(find, found) { index ->
+            findAnchor = originalLines[index].source
+            browsed = false
+            currentMatch = index
+            val layout = listState.layoutInfo
+            val row = layout.visibleItemsInfo.find { it.index == index + 1 }
+            if (row == null || row.offset < 0 || row.offset + row.size > layout.viewportEndOffset) {
+                listState.requestScrollToItem(index + 1, -layout.viewportSize.height / 4)
+            }
+        }
+    }
     // Search still highlights the whole transcript. A hit hidden by cleanup opens the exact raw line.
     var located by rememberSaveable(target) { mutableStateOf(false) }
     var locateLine by remember(target) { mutableStateOf(false) }
-    val searchMatches = remember(turns, target) {
-        target?.let { transcriptHighlights(turns.map { it.line }, target.query) }.orEmpty()
+    val searchMatches = remember(turns, initial) {
+        initial?.let { transcriptHighlights(turns.map { it.line }, it.query) }.orEmpty()
     }
-    val searchPosition = remember(turns, target) {
+    val searchPosition = remember(turns, initial) {
+        val target = initial
         if (target?.pinnedVersion != null) {
             turns.withIndex().firstNotNullOfOrNull { (index, paragraph) ->
                 paragraph.sentences.firstOrNull { sentence ->
@@ -553,7 +636,8 @@ internal fun ConversationReading(
             first?.let { index to it }
         }
     }
-    LaunchedEffect(reading, target, active, request) {
+    LaunchedEffect(reading, initial, active, request) {
+        val target = initial
         if (located || !active || reading == null || target == null || request != null) return@LaunchedEffect
         if (!showRaw && searchPosition != null) {
             located = listState.prepareTranscriptMatch(1 + searchPosition.first)
@@ -636,9 +720,9 @@ internal fun ConversationReading(
                     val end = transcripts.maxOf { it.record.end ?: it.record.start }
                     DetailInfo(Sources.AUDIO, start, end, private, title)
                 }
-                relatedMedia()
-                Spacer(Modifier.height(20.dp))
-                if (summary != null) {
+                if (!finding) relatedMedia()
+                Spacer(Modifier.height(if (finding) 24.dp else 8.dp))
+                if (!finding && summary != null) {
                     ConversationOverview(summary.summary, summary.points.size) {
                         summary.points.forEachIndexed { index, point ->
                             val sources = content.sources.getOrNull(index).orEmpty()
@@ -652,7 +736,7 @@ internal fun ConversationReading(
                     Spacer(Modifier.height(12.dp))
                 }
                 if (reading == null) ProgressLine()
-                else if (transcripts.any { it.revision.body.isNotBlank() }) {
+                else if (!finding && transcripts.any { it.revision.body.isNotBlank() }) {
                     DisableSelection {
                         if (chapters.isNotEmpty() && currentVersion && !edits.active) {
                             var choosing by remember(chapters) { mutableStateOf(false) }
@@ -698,7 +782,7 @@ internal fun ConversationReading(
                         }
                         EditHintLabel(editHints, EditHints.Kind.CONVERSATION, pageVisible, Modifier.padding(bottom = 12.dp), hint)
                     }
-                } else Caption(strings.text(R.string.conversation_no_transcript))
+                } else if (!finding) Caption(strings.text(R.string.conversation_no_transcript))
             }
             if (!showRaw) itemsIndexed(turns, key = ::turnKey) { index, paragraph ->
                 val audio = paragraph.sentences.mapIndexedNotNull { i, line -> line.audio?.takeIf(player::available)?.let { i to it } }.toMap()
@@ -762,8 +846,9 @@ internal fun ConversationReading(
                     val text = originalSourceText(row.transcript.displayLine(row.lineIndex),
                         if (row.transcript.alias(row.lineIndex)?.name == null) format.lang else AppLang.ZH,
                         strings, source?.let { sourceHighlightStyle(it) }, format)
-                    val matches = target?.let {
-                        transcriptHighlights(listOf(TranscriptLine("", text.text)), it.query)[0]
+                    val phrase = if (finding) lookup else initial?.query
+                    val matches = phrase?.let {
+                        transcriptHighlights(listOf(TranscriptLine("", text.text)), it)[0]
                     }.orEmpty()
                     val rejected = content.conflicts[root]?.get(row.lineIndex)
                     val canEdit = root in content.editable && trimLineText(parts.text).isNotEmpty() && draft == null && !savingLine && nameDraft == null
@@ -777,6 +862,7 @@ internal fun ConversationReading(
                     val selected = selection?.start == index
                     ConversationOriginalLine(text, ink.padding(top = above)
                         .then(if (selected) Modifier.background(tacitColors.accentContainer) else Modifier), matches,
+                        findSelected = (index == currentMatch).takeIf { finding },
                         onCutStart = selection?.startAction(index),
                         onCutEnd = if (mixed) null else selection?.endAction(index) { first, last ->
                             fun point(i: Int) = originalLines[i].let {
@@ -909,8 +995,13 @@ private fun ConversationOriginalAction(
 private fun sourceHighlightStyle(highlight: ConversationHighlight) =
     SpanStyle(background = tacitColors.accentContainer.copy(alpha = highlight.opacity.value))
 
+// Search the exact localized line without allocating an AnnotatedString
+// and span builder for every offscreen sentence on every keystroke.
+private fun originalLineText(raw: String, lang: AppLang, strings: UiStrings, format: UiFormat) =
+    format.transcriptTimes(localizeTranscriptLines(raw, lang, strings))
+
 internal fun originalSourceText(raw: String, lang: AppLang, strings: UiStrings, style: SpanStyle?, format: UiFormat) = buildAnnotatedString {
-    append(format.transcriptTimes(localizeTranscriptLines(raw, lang, strings)))
+    append(originalLineText(raw, lang, strings, format))
     if (style != null) addStyle(style, 0, length)
 }
 

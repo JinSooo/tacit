@@ -8,6 +8,19 @@ enum IncrementalBackup {
     let id: String?
     let createdAt: Date
     let sealed: Bool
+
+    /// Multiple backups can complete within a second. Keep the timestamp
+    /// and disambiguate those entries without displaying internal IDs.
+    static func menuTitles(_ points: [Self]) -> [String] {
+      let labels = points.map { Fmt.dateTimeSeconds($0.createdAt) }
+      let counts = Dictionary(grouping: labels, by: { $0 }).mapValues(\.count)
+      var seen: [String: Int] = [:]
+      return labels.map { label in
+        guard let count = counts[label], count > 1 else { return label }
+        seen[label, default: 0] += 1
+        return "\(label)  (\(seen[label, default: 0])/\(count))"
+      }
+    }
   }
 
   struct Media: Decodable, Sendable {
@@ -500,14 +513,7 @@ struct IncrementalBackupSettingsRows: View {
     defer { inspection.finishCleanup() }
     do {
       let result = try await IncrementalBackup.prune(config: config, keep: request.keep, plan: request.plan)
-      let count = IncrementalBackup.pointCount(result.removedPoints)
-      let bytes = IncrementalBackup.byteCount(result.removedBytes)
-      let report = result.removedPoints == 0
-        ? L10n.text(zh: "已清理 \(bytes) 的剩余文件。", en: "Removed \(bytes) of leftover files.")
-        : L10n.text(zh: "已删除 \(count)，共清理 \(bytes) 的备份文件。", en: "Removed \(count) and \(bytes) of backup files.")
-      cleanupFeedback = result.incomplete
-        ? (L10n.text(zh: "清理未完成，请重新检查备份空间。", en: "Cleanup was interrupted. Check backup space again."), true)
-        : (report, false)
+      cleanupFeedback = (result.message, result.incomplete)
     } catch { cleanupFeedback = (error.localizedDescription, true) }
   }
 }
@@ -554,23 +560,6 @@ struct BackupSettingsView: View {
   }
 }
 
-/// One reflection along the primary action as it becomes visible. Keep the label
-/// and hit area untouched, even if the sheet is dismissed during the sweep.
-private struct WelcomeTrace: View {
-  @State private var passed = false
-
-  var body: some View {
-    GeometryReader { frame in
-      LinearGradient(colors: [.clear, Palette.onAccent.opacity(0.86), .clear],
-                     startPoint: .init(x: 0.25, y: 0.4), endPoint: .init(x: 0.75, y: 0.6))
-        .offset(x: (passed ? 1 : -1) * frame.size.width)
-        .mask { RoundedRectangle(cornerRadius: Radius.control, style: .continuous).strokeBorder(lineWidth: 1.5) }
-    }
-    .accessibilityHidden(true).allowsHitTesting(false)
-    .onAppear { withAnimation(Motion.welcomeTrace) { passed = true } }
-  }
-}
-
 struct RestoreBackupSheet: View {
   let config: Config
   let restore: (IncrementalBackup.Source, IncrementalBackup.Point, HistoryVerification.Format, String) async throws -> Int
@@ -579,7 +568,6 @@ struct RestoreBackupSheet: View {
   var downloadsSpeechModel = false
   var verifyOnly = false
   @Environment(\.dismiss) private var dismiss
-  @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @State private var source: IncrementalBackup.Source?
   @State private var cloudForm = false
   @State private var points: [IncrementalBackup.Point] = []
@@ -589,19 +577,15 @@ struct RestoreBackupSheet: View {
   @State private var busy = false
   @State private var message: String?
   @State private var restored = false
-  @State private var welcomePhase = 0
-  @State private var welcomePlayed = false
-  @State private var welcomeWasVisible = false
   @State private var exported = false
   @State private var verification: IncrementalBackup.RecoveryCheck?
+  @State private var verifying = false
 
   /// 第一次打开应用：多数人直接开始，换电脑的人才要恢复。
   private var welcoming: Bool { finishInitial != nil && points.isEmpty && !restored }
-  private var animatesWelcome: Bool { welcoming && !reduceMotion && !Motion.reduced && !welcomePlayed }
 
   private var title: String {
     if verifyOnly { return L10n.text(zh: "验证备份", en: "Verify backup") }
-    if welcoming { return L10n.text(zh: "欢迎使用 Tacit", en: "Welcome to Tacit") }
     return L10n.text(zh: "从备份恢复", en: "Restore from backup")
   }
 
@@ -617,128 +601,23 @@ struct RestoreBackupSheet: View {
   }
 
   var body: some View {
-    VStack(alignment: .leading, spacing: 16) {
+    Group {
       if welcoming {
-        HStack(spacing: 76) {
-          EnsoMark(size: 56, duration: animatesWelcome ? Motion.welcomeInkDuration : nil, gathersInk: true)
-          WelcomeSignal().padding(.trailing, -28)
-        }
-      }
-      Text(title)
-        .font(.system(size: welcoming ? 28 : TextSize.title, weight: .semibold))
-      if welcoming {
-        VStack(alignment: .leading, spacing: 4) {
-          Text(L10n.text(zh: "录音和 AI 对话按时间排列。搜几个字，找回原话。", en: "Recordings and AI chats share a timeline. Search a few words to find the original conversation."))
-            .font(.system(size: TextSize.reading)).foregroundStyle(Palette.readingBody)
-          Text(downloadsSpeechModel ? L10n.Settings.firstSpeechModelDownload :
-            L10n.text(zh: "换了电脑？可以先恢复以前的记录。", en: "New computer? You can restore your previous records first."))
-            .font(.system(size: TextSize.body)).foregroundStyle(Palette.muted)
-        }
-        .lineSpacing(TextSize.lineSpacing(TextSize.body))
-        .fixedSize(horizontal: false, vertical: true)
-        .padding(.bottom, 8)
-        .opacity(animatesWelcome && welcomePhase < 1 ? 0.72 : 1)
-        .offset(y: animatesWelcome && welcomePhase < 1 ? 3 : 0)
-      } else if !restored {
-        Text(instructions).foregroundStyle(Palette.muted).fixedSize(horizontal: false, vertical: true)
-        HStack {
-          Button(L10n.text(zh: "选择备份文件夹…", en: "Choose backup folder…")) { Task { await choose() } }
-            .buttonStyle(.neutral).disabled(busy)
-          Button(L10n.text(zh: "云存储…", en: "Cloud storage…")) { cloudForm = true }.buttonStyle(.neutral).disabled(busy)
-          if case .folder(let folder) = source { Text(folder.lastPathComponent).lineLimit(1).truncationMode(.middle) }
-        }
-      }
-      if !points.isEmpty {
-        Picker(L10n.text(zh: "恢复点", en: "Restore point"), selection: $point) {
-          ForEach(points, id: \.self) { saved in
-            Text(Fmt.dateTimeSeconds(saved.createdAt)).tag(Optional(saved))
+        MacFirstUse(downloadsSpeechModel: downloadsSpeechModel) { action in
+          guard !busy, !cloudForm, welcoming, let finishInitial else { throw NSHFailure.denied }
+          switch action {
+          case "start": try finishInitial()
+          case "folder": await choose()
+          case "cloud": cloudForm = true
+          default: throw NSHFailure.denied
           }
-        }.disabled(busy || restored)
-          .onChange(of: point, initial: true) { _, next in
-            exported = false
-            verification = nil
-            format = next?.sealed == true ? .sealed : .database
-            secret = ""
-            message = nil
-          }
-        Picker(L10n.text(zh: "密钥类型", en: "Key type"), selection: $format) {
-          Text(L10n.text(zh: "数据库密钥", en: "Database key")).tag(HistoryVerification.Format.database)
-          if point?.sealed == true {
-            Text(L10n.text(zh: "根密钥", en: "Master key")).tag(HistoryVerification.Format.sealed)
-          }
-        }.disabled(busy || restored)
-          .onChange(of: format) { _, _ in secret = ""; verification = nil; message = nil }
-        SecureField(L10n.text(zh: "粘贴密钥", en: "Paste key"), text: Binding(
-          get: { secret }, set: { secret = $0; verification = nil; if verifyOnly { message = nil } }
-        ))
-          .disabled(busy || restored)
-        if verifyOnly, verification == nil, let point, let notice = source?.verificationNotice(for: point) {
-          SettingsMessage(text: notice, warning: false)
+          return message
         }
-        if !verifyOnly, !restored, point?.id != nil {
-          Button(L10n.text(zh: "另存录音和截图…", en: "Save media as…")) { Task { await extractMedia() } }
-            .buttonStyle(.neutral).disabled(busy || secret.isEmpty)
-        }
+        .frame(width: 512, height: AppLanguage.current == .zh ? 284 : 320)
+      } else {
+        recovery
       }
-      if busy && verifyOnly && point != nil {
-        ProgressView(L10n.text(zh: "正在验证备份…", en: "Verifying backup…")).controlSize(.small)
-      } else if busy {
-        ProgressView().controlSize(.small)
-      } else if let verification {
-        BackupRecoveryResult(result: verification)
-      } else if let message {
-        SettingsMessage(text: message, warning: !restored && !exported)
-      }
-      HStack {
-        if welcoming {
-          Menu {
-            Button(L10n.text(zh: "选择备份文件夹…", en: "Choose backup folder…")) { Task { await choose() } }
-            Button(L10n.text(zh: "我的云存储（S3 / WebDAV）…", en: "My cloud storage (S3 / WebDAV)…")) {
-              cloudForm = true
-            }
-          } label: {
-            HStack(spacing: 6) {
-              Text(L10n.text(zh: "从备份恢复…", en: "Restore from backup…"))
-              Image(systemName: "chevron.down").font(.caption).accessibilityHidden(true)
-            }
-            .frame(minHeight: 36)
-          }.menuStyle(.button).menuIndicator(.hidden).buttonStyle(.neutral).fixedSize().disabled(busy)
-        }
-        Spacer()
-        if let finishInitial {
-          Button {
-            do {
-              try finishInitial()
-              if restored { completed() }
-            } catch { message = error.localizedDescription }
-          } label: {
-            Text(points.isEmpty || restored ? L10n.text(zh: "开始记录", en: "Start recording")
-                 : L10n.text(zh: "不恢复，直接开始", en: "Start without restoring"))
-              .padding(.horizontal, 6).frame(minHeight: 36)
-          }.buttonStyle(.accent).keyboardShortcut(points.isEmpty || restored ? .defaultAction : nil).disabled(busy)
-            .overlay {
-              if animatesWelcome && welcomePhase == 2 { WelcomeTrace() }
-            }
-        } else {
-          Button(L10n.text(zh: "关闭", en: "Close")) {
-            secret = ""
-            dismiss()
-            if restored { completed() }
-          }.buttonStyle(.neutral).keyboardShortcut(.cancelAction).disabled(busy)
-        }
-        if verifyOnly {
-          Button(L10n.text(zh: "验证", en: "Verify")) { Task { await verify() } }
-            .buttonStyle(.accent).keyboardShortcut(.defaultAction)
-            .disabled(busy || point == nil || secret.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-        } else if !restored && !welcoming {
-          Button(L10n.text(zh: "恢复", en: "Restore")) { Task { await run() } }
-            .buttonStyle(.accent).keyboardShortcut(.defaultAction).disabled(busy || point == nil || secret.isEmpty)
-        }
-      }
-      .opacity(animatesWelcome && welcomePhase < 2 ? 0.72 : 1)
     }
-    .padding(welcoming ? 28 : 24).frame(width: welcoming ? 512 : 460)
-    .background { if welcoming { Palette.paperRaised.ignoresSafeArea() } }
     .interactiveDismissDisabled(busy || restored || finishInitial != nil)
     .sheet(isPresented: $cloudForm) {
       CloudBackupForm(config: config, restoring: true, verifyOnly: verifyOnly) { target in
@@ -750,39 +629,98 @@ struct RestoreBackupSheet: View {
         message = nil
         secret = ""
         points = saved
-        point = saved.first
+        selectPoint(saved.first)
       }
     }
-    .task(id: welcoming) {
-      guard animatesWelcome else { return }
-      let clock = ContinuousClock()
-      let start = clock.now
-      do {
-        for (index, delay) in [Motion.welcomeDescriptionDelay, Motion.welcomeActionsDelay].enumerated() {
-          try await clock.sleep(until: start + .seconds(delay))
-          withAnimation(Motion.welcomeReveal) { welcomePhase = index + 1 }
+  }
+
+  private var recovery: some View {
+    recoveryForm.frame(width: 550, height: restored ? 236 : points.isEmpty ? (AppLanguage.current == .zh ? 264 : 304) : 526)
+  }
+
+  private func selectPoint(_ next: IncrementalBackup.Point?) {
+    point = next
+    exported = false
+    verification = nil
+    format = next?.sealed == true ? .sealed : .database
+    secret = ""
+    message = nil
+  }
+
+  private var recoveryForm: NSHForm {
+    var form = NSHForm(title, busy: busy)
+    if !restored {
+      form.note("intro", instructions)
+      form.button("choose", L10n.text(zh: "选择文件夹…", en: "Choose folder…")) { await choose() }
+      form.button("cloud", L10n.text(zh: "云存储…", en: "Cloud storage…")) { cloudForm = true }
+      if case .folder(let folder) = source { form.note("folder", folder.lastPathComponent) }
+    }
+    if !points.isEmpty, !restored {
+      let choices = points
+      form.select("point", L10n.text(zh: "恢复点", en: "Restore point"), titles: IncrementalBackup.Point.menuTitles(choices),
+                  selected: point.flatMap { choices.firstIndex(of: $0) }) { index in
+        guard choices == points, !busy else { return }
+        selectPoint(choices[index])
+      }
+      var titles = [L10n.text(zh: "数据库密钥", en: "Database key")]
+      if point?.sealed == true { titles.append(L10n.text(zh: "根密钥", en: "Master key")) }
+      form.select("format", L10n.text(zh: "密钥类型", en: "Key type"), titles: titles,
+                  selected: format == .sealed ? 1 : 0) { index in
+        guard !busy, index == 0 || point?.sealed == true else { return }
+        format = index == 0 ? .database : .sealed
+        secret = ""
+        verification = nil
+        message = nil
+      }
+      form.field("secret", L10n.text(zh: "粘贴密钥", en: "Paste key"), text: Binding(
+        get: { secret }, set: { secret = $0; verification = nil; if verifyOnly { message = nil } }
+      ), secure: true)
+      if let point {
+        if !verifyOnly {
+          form.button("preview", L10n.text(zh: "先验证备份", en: "Verify first"),
+                      enabled: !secret.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) { await verify() }
         }
-      } catch { return }
-    }
-    // A presenting sheet can spend several frames preparing its first draw.
-    // Let the brush finish on SwiftUI's animation clock, never a wall-clock deadline.
-    .onDisappear { welcomePlayed = true }
-    .onChange(of: welcoming) { _, welcoming in
-      if !welcoming { welcomePlayed = true }
-    }
-    .onAppear {
-      welcomeWasVisible = WindowVisibility.visible
-      if reduceMotion || Motion.reduced { welcomePlayed = true }
-    }
-    .onReceive(NotificationCenter.default.publisher(for: NSWindow.didChangeOcclusionStateNotification)
-      .receive(on: DispatchQueue.main)) { _ in
-        let visible = WindowVisibility.visible
-        if welcomeWasVisible && !visible { welcomePlayed = true }
-        welcomeWasVisible = visible
+        if verification == nil { form.note("verification", source?.verificationNotice(for: point)) }
       }
-    .onChange(of: reduceMotion) { _, reduced in
-      if reduced { welcomePlayed = true }
+      if !verifyOnly, point?.id != nil {
+        let enabled = !secret.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        form.button("media", L10n.text(zh: "另存录音和截图…", en: "Save media as…"), enabled: enabled) { await extractMedia() }
+      }
     }
+    if verifying {
+      form.note("checking", L10n.text(zh: "正在验证备份…", en: "Verifying backup…"))
+    } else if let verification {
+      form.note("records", verification.textSummary)
+      form.note("deletions", verification.deletionSummary, warning: verification.deletions == .unknown)
+      form.note("media-result", verification.mediaSummary, warning: verification.mediaCheck == .failed)
+      form.note("pending", verification.pendingSummary, warning: true)
+    } else if !busy {
+      form.note("result", message, warning: !restored && !exported)
+    }
+    if let finishInitial {
+      let label = points.isEmpty || restored ? L10n.text(zh: "开始记录", en: "Start recording")
+        : L10n.text(zh: "不恢复，直接开始", en: "Start without restoring")
+      form.button("start", label, primary: points.isEmpty || restored, footer: true) {
+        do {
+          try finishInitial()
+          if restored { completed() }
+        } catch { message = error.localizedDescription }
+      }
+    } else {
+      form.button("close", L10n.Settings.close, footer: true) {
+        secret = ""
+        dismiss()
+        if restored { completed() }
+      }
+    }
+    if verifyOnly {
+      let enabled = point != nil && !secret.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+      form.button("verify", L10n.text(zh: "验证", en: "Verify"), primary: true, enabled: enabled, footer: true) { await verify() }
+    } else if !restored {
+      form.button("restore", L10n.text(zh: "恢复", en: "Restore"), primary: true,
+                  enabled: point != nil && !secret.isEmpty, footer: true) { await run() }
+    }
+    return form
   }
 
   private func choose() async {
@@ -792,24 +730,26 @@ struct RestoreBackupSheet: View {
     source = .folder(picked)
     verification = nil
     message = nil
-    point = nil
+    selectPoint(nil)
     points = []
     secret = ""
     do {
       points = try await IncrementalBackup.command(config: config, action: "points", arguments: ["--bundle", picked.path])
-      point = points.first
+      selectPoint(points.first)
       if points.isEmpty { message = L10n.text(zh: "这个文件夹里还没有恢复点。", en: "This folder has no restore points yet.") }
     } catch { message = error.localizedDescription }
   }
 
   private func verify() async {
-    guard verifyOnly, !busy, let source, let point, !secret.isEmpty else { return }
+    guard !busy, !restored, let source, let point, !secret.isEmpty else { return }
     busy = true
+    verifying = true
+    exported = false
     let key = secret
-    secret = ""
+    if verifyOnly { secret = "" }
     verification = nil
     message = nil
-    defer { busy = false }
+    defer { verifying = false; busy = false }
     do {
       verification = try await IncrementalBackup.verifyRecovery(config: config, source: source, point: point, format: format, key: key)
     } catch { message = error.localizedDescription }
@@ -841,6 +781,7 @@ struct RestoreBackupSheet: View {
     guard !busy, let source, let point, !secret.isEmpty else { return }
     let key = secret
     secret = ""
+    verification = nil
     message = nil
     busy = true
     defer { busy = false }

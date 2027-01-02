@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { accents, colorsFor, initialAppearance } from "./ui/colors";
+import { accents, colorsFor, initialAppearance } from "../../packages/tacit-ui/theme/colors";
 import fixture from "../../schema/fixtures/initial-appearance.json";
 
 function brightness(hex: string) {

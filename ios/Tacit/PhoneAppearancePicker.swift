@@ -141,10 +141,22 @@ private struct MirrorEdges: View {
   }
 }
 
-/// Reveal the new paper symmetrically. Only the mask moves, never the text.
 struct PhonePaperLight: ViewModifier {
   let appearance: PhoneAppearance
   @Environment(\.colorScheme) private var scheme
+
+  func body(content: Content) -> some View {
+    let mode = appearance.scheme ?? scheme
+    content
+      .environment(\.colorScheme, mode)
+      .transaction(value: mode) { $0.animation = nil }
+  }
+}
+
+/// Only the settings form has swatches. Collecting anchors from the
+/// navigation root would also traverse every visible timeline and transcript.
+struct SettingsPaperReflection: ViewModifier {
+  @Environment(\.colorScheme) private var mode
   @Environment(\.accessibilityReduceMotion) private var reduced
   @Environment(\.accessibilityReduceTransparency) private var opaque
   @Environment(\.colorSchemeContrast) private var contrast
@@ -152,10 +164,7 @@ struct PhonePaperLight: ViewModifier {
 
   func body(content: Content) -> some View {
     let enabled = !reduced && !opaque && contrast == .standard && phase == .active
-    let mode = appearance.scheme ?? scheme
     content
-      .environment(\.colorScheme, mode)
-      .transaction(value: mode) { $0.animation = nil }
       .overlayPreferenceValue(SampleBounds.self) { samples in
         let animate = enabled && samples.manual
         Reflection(samples: samples, dark: mode == .dark, night: mode == .dark ? 1 : 0)

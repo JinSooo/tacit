@@ -308,62 +308,57 @@ private struct RemoteBackendModelStatusRows: View {
 
 struct RemoteBackendDetails: View {
   @Environment(ViewerStore.self) private var store
-  @Environment(\.viewerAccent) private var accent
   let model: RemoteBackendSettingsModel
   let close: () -> Void
+  private typealias T = L10n.Settings
 
-  var body: some View {
-    VStack(alignment: .leading, spacing: 16) {
-      Text(L10n.Settings.detailedStatus).font(.system(size: TextSize.title, weight: .semibold))
-      SettingsForm {
-        Section(L10n.Settings.remoteBackend) {
-          SettingsRow(L10n.Settings.connect, value: model.onlineTitle)
-          if let channel = model.channel ?? model.unconfirmedChannel { SettingsRow(L10n.Settings.connectionType, value: channel.title) }
-          if let total = model.status?.records?.total { countRow(L10n.Settings.recordsSaved, total) }
-          RemoteBackendModelStatusRows(status: model.status)
-        }
-        if let progress = model.progress {
-          Section(L10n.Settings.historySync) {
-            countRow(L10n.Settings.confirmed, progress.confirmed)
-            countRow(L10n.Settings.needsAttention, progress.needsAttention, attention: model.pendingAttention != nil, hidesZero: true)
-            if let notice = model.importNotice { SettingsMessage(text: notice, warning: false) }
-            if let category = progress.errorCategory { SettingsMessage(text: Self.issueText(category)) }
-            if let error = model.issueError { SettingsMessage(text: error) }
-            if let activity = model.issueAction {
-              SettingsMessage(text: activity, warning: false)
-            } else if progress.isComplete && progress.hasPendingReceipt {
-              SettingsMessage(text: model.channel == nil ? L10n.Settings.retryScheduled : L10n.Settings.retryingRecords, warning: false)
-            }
-            if !progress.issues.isEmpty {
-              SettingsMessage(text: L10n.Settings.keptInLocalBackup, warning: false)
-              ForEach(progress.issues, id: \.id) { issue in
-                VStack(alignment: .leading, spacing: 4) {
-                  SettingsRow(Self.issueText(issue.category)) {
-                    HStack(spacing: 8) {
-                      if issue.category != "kept_in_backup" {
-                        Button(L10n.Settings.keepInBackup) { Task { await model.keepIssue(issue.id) } }.disabled(!model.canKeepIssue)
-                      }
-                      Button(L10n.Settings.retry) {
-                        store.noteDiagnosticButton(.retry)
-                        Task { await model.retryIssue(issue.id) }
-                      }.disabled(!model.canRetryIssue)
-                    }
-                  }
-                  // The full identifier must remain readable and selectable alongside long action titles.
-                  HStack(alignment: .firstTextBaseline, spacing: 4) {
-                    Text(L10n.Settings.recordID).font(.system(size: TextSize.caption)).fixedSize()
-                    Text(issue.id).font(.mono(TextSize.caption)).textSelection(.enabled)
-                  }.foregroundStyle(Palette.muted)
-                }
-              }
-            }
+  var body: some View { contents.frame(width: 556, height: 526) }
+
+  private var contents: NSHForm {
+    var form = NSHForm(T.detailedStatus)
+    form.value("backend", T.remoteBackend, model.onlineTitle)
+    if let channel = model.channel ?? model.unconfirmedChannel { form.value("channel", T.connectionType, channel.title) }
+    if let total = model.status?.records?.total {
+      form.value("total", T.recordsSaved, T.recordCount(total, chineseUsesSystemLocale: true))
+    }
+    for (index, line) in MacReaderService.statusLines(model.status).enumerated() {
+      if let title = line.title { form.value("model-\(index)", title, line.text) }
+      else { form.note("model-\(index)", line.text, warning: line.warning) }
+    }
+    if let progress = model.progress {
+      form.value("sync", T.historySync)
+      func count(_ number: Int?) -> String {
+        number.map { T.recordCount($0, chineseUsesSystemLocale: true) } ?? T.notCounted
+      }
+      form.value("confirmed", T.confirmed, count(progress.confirmed))
+      if progress.needsAttention != 0 {
+        form.value("attention", T.needsAttention, count(progress.needsAttention), warning: model.pendingAttention != nil)
+      }
+      form.note("notice", model.importNotice)
+      if let category = progress.errorCategory { form.note("category", Self.issueText(category), warning: true) }
+      form.note("error", model.issueError, warning: true)
+      if let activity = model.issueAction { form.note("activity", activity) }
+      else if progress.isComplete && progress.hasPendingReceipt {
+        form.note("retrying", model.channel == nil ? T.retryScheduled : T.retryingRecords)
+      }
+      if !progress.issues.isEmpty { form.note("kept", T.keptInLocalBackup) }
+      for (index, issue) in progress.issues.enumerated() {
+        form.value("item-\(index)", Self.issueText(issue.category), T.recordID + "  " + issue.id)
+        if issue.category != "kept_in_backup" {
+          form.button("keep-\(index)", T.keepInBackup, enabled: model.canKeepIssue) {
+            guard model.canKeepIssue, model.progress?.issues.contains(where: { $0.id == issue.id }) == true else { return }
+            await model.keepIssue(issue.id)
           }
         }
+        form.button("retry-\(index)", T.retry, enabled: model.canRetryIssue) {
+          guard model.canRetryIssue, model.progress?.issues.contains(where: { $0.id == issue.id }) == true else { return }
+          store.noteDiagnosticButton(.retry)
+          await model.retryIssue(issue.id)
+        }
       }
-      Button(L10n.Settings.close, action: close).buttonStyle(.neutral).keyboardShortcut(.cancelAction).frame(maxWidth: .infinity, alignment: .trailing)
     }
-    .padding(24).frame(width: 560, height: 650)
-    .background(Palette.paper).foregroundStyle(Palette.ink).tint(accent)
+    form.button("close", T.close, footer: true) { close() }
+    return form
   }
 
   static func issueText(_ category: String) -> String {
@@ -384,7 +379,6 @@ struct RemoteBackendDetails: View {
 }
 
 struct RemoteBackendConfirmation: View {
-  @Environment(\.viewerAccent) private var accent
   enum Action {
     case switchBack(RemoteBackendSettingsModel.ReturnPreview)
     case deleteBackup
@@ -398,44 +392,29 @@ struct RemoteBackendConfirmation: View {
   let busy: Bool
 
   var body: some View {
-    VStack(alignment: .leading, spacing: 16) {
-      switch action {
-      case .switchBack(let preview):
-        heading(L10n.Settings.switchBackQuestion)
-        Text(L10n.Settings.remoteDataStays)
-        Text(preview.explanation).foregroundStyle(Palette.muted)
-        countRow(L10n.Settings.recordsToBringBack, preview.pending)
-        buttons(L10n.Settings.switchBack, busyTitle: preview.empty ? L10n.Settings.switchingBack : L10n.Settings.reconciling)
-      case .deleteBackup:
-        heading(L10n.Settings.deleteLocalBackupQuestion)
-        Text(L10n.Settings.deleteBackupNote)
-        Text(Self.backupRecovery).foregroundStyle(Palette.muted)
-        buttons(L10n.Settings.deleteLocalBackup, destructive: true)
-      }
+    contents.frame(width: 506, height: 304).interactiveDismissDisabled(busy)
+  }
+
+  private var contents: NSHForm {
+    typealias T = L10n.Settings
+    var form: NSHForm
+    switch action {
+    case .switchBack(let preview):
+      form = NSHForm(T.switchBackQuestion, busy: busy)
+      form.note("data", T.remoteDataStays)
+      form.note("preview", preview.explanation)
+      form.value("count", T.recordsToBringBack, T.recordCount(preview.pending, chineseUsesSystemLocale: true))
+      form.button("close", T.cancel, footer: true) { cancel() }
+      form.button("switch", busy ? (preview.empty ? T.switchingBack : T.reconciling) : T.switchBack,
+                  primary: true, footer: true) { confirm() }
+    case .deleteBackup:
+      form = NSHForm(T.deleteLocalBackupQuestion, busy: busy)
+      form.note("consequence", T.deleteBackupNote)
+      form.note("recovery", Self.backupRecovery)
+      form.button("close", T.cancel, footer: true) { cancel() }
+      form.button("delete", busy ? T.deleting : T.deleteLocalBackup, danger: true, footer: true) { confirm() }
     }
-    .padding(24).frame(width: 460, alignment: .leading)
-    .font(.system(size: TextSize.body))
-    .background(Palette.paper).foregroundStyle(Palette.ink).tint(accent)
-    .interactiveDismissDisabled(busy)
-  }
-
-  private func heading(_ title: String) -> some View {
-    Text(title).font(.system(size: TextSize.title, weight: .semibold)).accessibilityAddTraits(.isHeader)
-  }
-
-  private func buttons(_ title: String, busyTitle: String = L10n.Settings.deleting, destructive: Bool = false) -> some View {
-    HStack(spacing: 8) {
-      Spacer()
-      Button(L10n.Settings.cancel, action: cancel).buttonStyle(.neutral).keyboardShortcut(.cancelAction)
-      if destructive {
-        Button(action: confirm) {
-          Text(busy ? busyTitle : title).foregroundStyle(busy ? Palette.muted : Palette.attention)
-        }
-          .buttonStyle(.borderless)
-      } else {
-        Button(busy ? busyTitle : title, action: confirm).buttonStyle(.accent).keyboardShortcut(.defaultAction)
-      }
-    }.disabled(busy)
+    return form
   }
 }
 

@@ -57,6 +57,39 @@ final class LibraryTests: XCTestCase {
     try FileManager.default.removeItem(at: root)
   }
 
+  func testOrderedReadKeepsOversizedValuesAndRepeatedKeysAcrossPages() throws {
+    let large = Data(repeating: 0x61, count: 1_048_601)
+    let small = Data([1, 2, 3])
+    try vault.put(large, "fixture/large")
+    try vault.put(small, "fixture/small")
+    let keys = ["fixture/small", "fixture/large", "fixture/small"]
+    XCTAssertEqual(try vault.readOrdered(Data.self, keys: keys), [small, large, small])
+    XCTAssertThrowsError(try vault.readOrdered(Data.self, keys: [keys[1], "fixture/missing"]))
+    XCTAssertEqual(try vault.readOrdered(Data.self, keys: []), [])
+    XCTAssertEqual(try vault.load(Data.self, keys[0]), small)
+  }
+
+  func testOpeningManyRecordingsPreservesOrderAndFailsOnAnUnreadableRow() async throws {
+    let talks = (0..<133).map { index -> Conversation in
+      let line = SpokenLine(id: UUID(), start: now.addingTimeInterval(Double(index)), duration: 0.5,
+                            cluster: "dock", me: true, originalText: "河岸的第\(index)处标记。")
+      return Conversation(id: UUID(), session: UUID(), lines: [line], admitted: true)
+    }
+    try vault.transaction {
+      for talk in talks { try vault.put(talk, talk.key) }
+    }
+    let opened = try Library(vault: vault)
+    let stored = await opened.talks
+    XCTAssertEqual(stored.map(\.id), talks.map(\.id))
+    XCTAssertEqual(stored.map { $0.lines[0].originalText }, talks.map { $0.lines[0].originalText })
+    let keys = Array(talks.map(\.key).reversed())
+    XCTAssertEqual(try vault.readOrdered(Conversation.self, keys: keys).map(\.key), keys)
+    XCTAssertThrowsError(try vault.readOrdered(Conversation.self, keys: keys + ["talk/missing"]))
+    try vault.put("Unreadable conversation", talks[79].key)
+    XCTAssertThrowsError(try Library(vault: vault))
+    XCTAssertEqual(try vault.keys("talk/").count, talks.count)
+  }
+
   private func feed(_ seconds: Int, start: Date? = nil, session: UUID = UUID(), run: UUID = UUID()) throws {
     let journal = RecordingJournal(vault: vault)
     for i in stride(from: 0, to: seconds, by: 2) {

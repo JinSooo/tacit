@@ -46,7 +46,7 @@ class SettingsHomeTest {
         show { RecordingSettingsRows(state) { opened.add(it) } }
         fun checkRows() {
             opened.clear()
-            for (id in listOf(R.string.speech_transcription, R.string.ai_summaries, R.string.saved_voices, R.string.background_operation)) {
+            for (id in listOf(R.string.transcription_method, R.string.ai_summaries, R.string.saved_voices, R.string.background_operation)) {
                 compose.onNodeWithText(strings.text(id)).assertIsDisplayed().performClick()
             }
             assertEquals(listOf(SettingsRoutes.SPEECH, SettingsRoutes.SUMMARY, SettingsRoutes.VOICES, SettingsRoutes.BACKGROUND), opened)
@@ -84,7 +84,7 @@ class SettingsHomeTest {
             RecordingSettingsRows(status) { opened.add(it) }
         }
         compose.onNodeWithText(strings.text(R.string.summary_settings_unavailable)).assertIsDisplayed()
-        compose.onNodeWithText(strings.text(R.string.speech_transcription)).performClick()
+        compose.onNodeWithText(strings.text(R.string.transcription_method)).performClick()
         compose.onNodeWithText(strings.text(R.string.ai_summaries)).performClick()
         assertEquals(listOf(SettingsRoutes.SPEECH, SettingsRoutes.SUMMARY), opened)
         compose.onNodeWithText(strings.text(R.string.retry)).performClick()

@@ -212,18 +212,47 @@ final class TimelineActivityTests: XCTestCase {
     XCTAssertFalse(gap.covers(last, now: last, calendar: calendar))
   }
 
+  func testRulerExcludesAdjacentDaysAndKeepsMidnightReachable() throws {
+    let day = calendar.startOfDay(for: date("08:00"))
+    let next = try XCTUnwrap(calendar.date(byAdding: .day, value: 1, to: day))
+    let rows = [next, next.addingTimeInterval(-1), day, day.addingTimeInterval(-1)].map { time in
+      let line = SpokenLine(id: UUID(), start: time, duration: 1, cluster: "dock")
+      return TimelineEntry.recording(Conversation(id: UUID(), session: UUID(), lines: [line]))
+    }
+    let scale = try XCTUnwrap(TimelineScale(date: day, intervals: [], entries: rows, calendar: calendar))
+    XCTAssertEqual(scale.points.map(\.id), [rows[1].id, rows[2].id])
+    XCTAssertEqual(scale.nearest(to: 0)?.id, rows[2].id)
+    XCTAssertEqual(scale.adjusted(from: rows[2].id, later: true)?.id, rows[1].id)
+    XCTAssertNil(scale.adjusted(from: rows[1].id, later: true))
+    XCTAssertNil(TimelineScale(date: next, intervals: [], entries: rows, calendar: calendar))
+  }
+
   func testTimelineScaleLandsOnVisibleItemsAndKeepsEverySameMinuteMessageReachable() throws {
     let start = date("08:00")
-    func entry(_ time: String) -> TimelineEntry {
-      .recording(Conversation(id: UUID(), session: UUID(),
-                              lines: [SpokenLine(id: UUID(), start: date(time), duration: 5, cluster: "sample")]))
+    struct Fixture: Decodable {
+      struct Hit: Decodable { let fraction: Double; let row: Int }
+      let offsets: [TimeInterval]
+      struct PinSample: Decodable { let width: CGFloat; let locations: [CGFloat] }
+      let majorOffsets: [TimeInterval]
+      let pinCases: [PinSample]
+      let hits: [Hit]
     }
-    let rows = ["18:00", "14:00", "14:00", "08:00"].map(entry)
+    let path = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "mobile-ruler", withExtension: "json"))
+    let fixture = try JSONDecoder().decode(Fixture.self, from: Data(contentsOf: path))
+    let rows = fixture.offsets.map { offset -> TimelineEntry in
+      let line = SpokenLine(id: UUID(), start: start.addingTimeInterval(offset), duration: 5, cluster: "sample")
+      return .recording(Conversation(id: UUID(), session: UUID(), lines: [line]))
+    }
     let scale = try XCTUnwrap(TimelineScale(date: start, intervals: [], entries: rows, calendar: calendar))
-    XCTAssertEqual(scale.nearest(to: -1)?.id, rows.last?.id)
-    XCTAssertEqual(scale.nearest(to: 1.3)?.id, rows.first?.id)
-    XCTAssertEqual(scale.nearest(to: 0.59)?.id, rows[1].id)
-    XCTAssertEqual(scale.nearest(to: 0.61)?.id, rows[1].id)
+    XCTAssertEqual(scale.points.map(\.id), rows.map(\.id))
+    for sample in fixture.pinCases {
+      var pins: [CGFloat] = []
+      scale.forEachPin(width: sample.width) { pins.append($0) }
+      XCTAssertEqual(pins, sample.locations)
+    }
+    for hit in fixture.hits {
+      XCTAssertEqual(scale.nearest(to: hit.fraction)?.id, rows[hit.row].id)
+    }
     for fraction in stride(from: -0.1, through: 1.1, by: 0.001) {
       let time = start.addingTimeInterval(fraction * 36_000)
       let expected = rows.min { abs($0.time.timeIntervalSince(time)) < abs($1.time.timeIntervalSince(time)) }
@@ -233,7 +262,7 @@ final class TimelineActivityTests: XCTestCase {
     XCTAssertFalse(ticks.isEmpty)
     XCTAssertTrue(ticks.allSatisfy { $0.date > scale.start && $0.date < scale.end })
     XCTAssertTrue(ticks.allSatisfy { calendar.component(.minute, from: $0.date).isMultiple(of: 10) })
-    XCTAssertTrue(ticks.contains { $0.major && $0.date == date("13:00") })
+    XCTAssertEqual(ticks.filter { $0.major }.map { $0.date.timeIntervalSince(start) }, fixture.majorOffsets)
     XCTAssertTrue(scale.ticks(width: 0).isEmpty)
     XCTAssertEqual(scale.adjusted(from: nil, later: true)?.id, rows.last?.id)
     XCTAssertEqual(scale.adjusted(from: rows[2].id, later: true)?.id, rows[1].id)

@@ -13,6 +13,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import top.jinso.tacit.openPhoneLibrary
 import top.jinso.tacit.ask.AskEvidence
+import top.jinso.tacit.audio.AudioConversation
 import top.jinso.tacit.audio.EncryptedAudioStore
 import top.jinso.tacit.audio.hasRemoteSpeech
 import top.jinso.tacit.audio.PendingAudioWrites
@@ -28,14 +29,19 @@ import top.jinso.tacit.core.LINE_CORRECTION_CONFLICT
 import top.jinso.tacit.core.RejectedConversationLine
 import top.jinso.tacit.core.TranscriptLineConflict
 import top.jinso.tacit.core.TranscriptLineCorrection
+import top.jinso.tacit.core.HistoryRecord
 import top.jinso.tacit.core.iso
 import top.jinso.tacit.sources.Sources
 import top.jinso.tacit.sync.applyUploadReceipt
 import top.jinso.tacit.sync.syncExplicitCleanup
 import top.jinso.tacit.sync.uploadBatch
 import top.jinso.tacit.ui.hasAskVersions
+import top.jinso.tacit.ui.RecordingWindow
+import top.jinso.tacit.ui.homeRecordings
+import top.jinso.tacit.ui.localActivityText
 import java.io.File
 import java.time.Instant
+import java.time.ZoneOffset
 import java.util.UUID
 
 @RunWith(AndroidJUnit4::class)
@@ -130,6 +136,48 @@ class LocalActivityVaultTest {
         assertEquals(corrected, vault.latestCorrection(root)?.body)
         assertTrue(vault.conflictedConversationLines(root).isEmpty())
         assertEquals(setOf(root, local, current.id, resolved), vault.deleteLocalActivityRecords(setOf(root)))
+    }
+
+    @Test fun homeReadsWholeConversationsOnlyForTheSelectedDatesAndRestoredDetail() = isolated {
+        val zone = ZoneOffset.UTC
+        val today = Instant.now().atZone(zone).toLocalDate()
+        val old = today.minusDays(19)
+        val end = old.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
+        fun save(name: String, time: Long) =
+            requireNotNull(vault.ingest(draft(name).copy(start = time, body = "Marker $name.")))
+        val first = save("bridge", end - 1000)
+        val last = save("gate", end + 1000)
+        val hiddenId = save("trail", end - 2000)
+        val fresh = save("river", System.currentTimeMillis())
+        fun correct(root: String, text: String, hidden: Boolean) {
+            requireNotNull(vault.ingest(Draft(Sources.CORRECTION, "Fixture", text, method = "manual",
+                corrects = root, private = hidden)))
+        }
+        correct(last, "The gate is blue.", false)
+        correct(hiddenId, "The trail is closed.", true)
+        val scene = AudioConversation("walk", end - 2000, end + 1000, emptyList(), listOf(first, last, hiddenId))
+        val full = vault.localActivityText()
+        fun read(window: RecordingWindow, restored: String? = null): Map<String, HistoryRecord> {
+            val (rows, ids) = vault.homeRecordings(listOf(scene), window, restored)
+            assertEquals(full.keys, ids)
+            assertEquals(listOf(hiddenId), rows.single { it.private }.records.map { it.id })
+            return rows.flatMap { it.records }.associateBy { it.id }
+        }
+        val home = RecordingWindow(today, zone)
+        val index = read(home)
+        assertEquals("Marker river.", index.getValue(fresh).body)
+        assertTrue(index.filterKeys { it != fresh }.values.all { it.body.isEmpty() })
+        val linked = read(home.copy(linked = old.plusDays(1)))
+        assertEquals("Marker bridge.", linked.getValue(first).body)
+        assertEquals("The gate is blue.", linked.getValue(last).body)
+        assertEquals("", linked.getValue(hiddenId).body)
+        val restored = read(home, first)
+        assertEquals(full.getValue(last), restored.getValue(last))
+        assertEquals("", restored.getValue(hiddenId).body)
+        val prior = read(RecordingWindow(old, zone))
+        assertEquals("", prior.getValue(fresh).body)
+        assertEquals(full - fresh, prior - fresh)
+        assertEquals(full, vault.localActivityText())
     }
 
     @Test fun aPhoneDescriptionSurvivesReopenAndResummarizingAndIsRemovedWhenItsRootIsDeleted() = isolated {

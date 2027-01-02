@@ -117,7 +117,7 @@ export function SessionSourcePage(p: { tool: SessionTool }) {
           )
         : l(
             `只补录这台电脑上的 ${tool.label} 会话，自动跳过重复消息。`,
-            `Imports only ${tool.label} sessions from this PC and skips duplicates.`,
+            `Imports only ${tool.label} sessions from this computer and skips duplicates.`,
           );
     const importing = sessionImport && !sessionImport.finished;
     const problem = Boolean(job?.finished && (!job.receipt || job.receipt.failed || job.receipt.skippedLines));

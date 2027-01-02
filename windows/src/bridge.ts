@@ -1,22 +1,5 @@
-export interface Transport {
-  call<T>(name: string, data?: unknown, options?: { timeout?: number }): Promise<T>;
-  on<T>(name: string, callback: (data: T) => void): () => void;
-}
-
-let host: Transport;
-export function connect(transport: Transport) {
-  host = transport;
-}
-
-// Slow operations such as local backup and import have their own cancellation
-// and deadlines in Rust. Timing out the UI while a write still runs is unsafe.
-export function invoke<T = void>(command: string, args?: Record<string, unknown>) {
-  return host.call<T>("invoke", { command, args }, { timeout: 0 });
-}
-
-export function listen<T = unknown>(name: string, receive: (data: T) => void) {
-  return host.on<T>(name, receive);
-}
+import { invoke, listen } from "../../packages/tacit-ui/platform/bridge";
+export { connect, initialPreferences, invoke, listen, onMac, type Transport } from "../../packages/tacit-ui/platform/bridge";
 
 let sequence = 0;
 export function registerAsk(signal: AbortSignal) {

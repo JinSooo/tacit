@@ -24,6 +24,29 @@ class AudioConversationRowsTest {
     private fun scene(id: String, start: Long, vararg recordIds: String) =
         AudioConversation(id, start, start + 5000, listOf("clip-$id"), recordIds.toList())
 
+    @Test fun aDayOutsideTheLoadedRangeCanBePickedButCannotExposeUnloadedRows() {
+        val zone = ZoneId.of("America/New_York")
+        val today = LocalDate.parse("2026-03-08")
+        val past = today.minusDays(8)
+        val start = past.atStartOfDay(zone).toInstant().toEpochMilli()
+        val rows = phoneConversationRows(emptyList(), mapOf("past" to record("past", start).copy(body = "")))
+        val window = RecordingWindow(today, zone)
+        val days = LocalConversationDays(rows, zone, window = window)
+        assertTrue(past in days.byStart)
+        assertFalse(days.ready(past))
+        assertTrue(days.entries(past, null, setOf("past"), null, "android").isEmpty())
+        assertTrue(days.ready(today.minusDays(1)))
+        assertTrue(days.ready(today.plusDays(1)))
+        assertFalse(window.shows(today, ZoneId.of("UTC")))
+        assertFalse(window.includes(today.plusDays(3), zone))
+        val bound = today.plusDays(3).atStartOfDay(zone).toInstant().toEpochMilli()
+        val row = rows.single()
+        assertTrue(window.needsText(row.copy(start = bound - 1, end = bound + 2)))
+        assertFalse(window.needsText(row.copy(start = bound, end = bound + 2)))
+        // The date index uses the start even if an imported clock moved backwards.
+        assertTrue(window.copy(linked = past).needsText(row.copy(start = start, end = start - 1)))
+    }
+
     @Test fun theRecordingHintStaysWithTheSameConversationWhenTextArrives() {
         val meeting = scene("meeting", 1000, "one").copy(callWarning = CallAudioWarning.NoPlayback)
         val normal = scene("ordinary", 8000, "two")

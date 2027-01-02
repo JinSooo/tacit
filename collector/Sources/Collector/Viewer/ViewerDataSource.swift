@@ -165,7 +165,7 @@ final class HTTPViewerDataSource: ViewerDataSource, @unchecked Sendable {
 final class CachedViewerDataSource: ViewerDataSource, @unchecked Sendable {
   let sync: ProjectionSync
   private let httpFallback: HTTPViewerDataSource?
-  private func privateReadAllowed() async -> Bool {
+  func privateReadAllowed() async -> Bool {
     guard includePrivate else { return false }
     return await sync.canReadPrivate()
   }
@@ -188,7 +188,7 @@ final class CachedViewerDataSource: ViewerDataSource, @unchecked Sendable {
     self.clock = clock
   }
 
-  private func ensureReady() async throws {
+  func ensureReady() async throws {
     try await sync.ensureInitialSync()
   }
 
@@ -1163,7 +1163,7 @@ final class AdaptiveViewerDataSource: ViewerDataSource, @unchecked Sendable {
     catch { await handleWipe(.deviceRemoved, sessionID: session.id, route: session.route) }
   }
 
-  private func route<T>(
+  func route<T>(
     _ cacheOp: (CachedViewerDataSource) async throws -> T,
     fallback httpOp: (HTTPViewerDataSource) async throws -> T, requiresDirect: Bool = false
   ) async throws -> T {

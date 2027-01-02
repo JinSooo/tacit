@@ -141,10 +141,9 @@ struct SpokenLine: Identifiable, Codable {
     !failed && !requiresConfirmation && cluster != WatchRecording.pending && watchSpeechFrames == nil && hasPhoneIdentity
   }
 
-  fileprivate mutating func preserveLegacyPhoneText(admitted: Bool) {
-    guard (admitted || manual), previouslyPublished != true, let originalText, !originalText.isEmpty,
-          !Self.containsWord(originalText), ordinaryPhoneResult else { return }
-    previouslyPublished = true
+  fileprivate func needsLegacyPublication(admitted: Bool) -> Bool {
+    guard (admitted || manual), previouslyPublished != true, let originalText, !originalText.isEmpty else { return false }
+    return !Self.containsWord(originalText) && ordinaryPhoneResult
   }
 
   var hasUsableText: Bool {
@@ -242,8 +241,15 @@ struct Conversation: Identifiable, Codable {
   // identity at the two read boundaries, including when an edit hides the
   // original. A preview, quiet clip or raw watch block was never such a row.
   mutating func preserveLegacyPhoneText() {
-    guard watchRecording == nil else { return }
-    for i in lines.indices { lines[i].preserveLegacyPhoneText(admitted: admitted) }
+    guard watchRecording == nil, !lines.isEmpty else { return }
+    // Write back once. The lines observer validates remembered voices against
+    // the entire conversation, even for a subscript mutation that did nothing.
+    func recover(_ lines: inout [SpokenLine], admitted: Bool) {
+      for i in lines.indices where lines[i].needsLegacyPublication(admitted: admitted) {
+        lines[i].previouslyPublished = true
+      }
+    }
+    recover(&lines, admitted: admitted)
   }
 
   mutating func removeExpiredClips(unpublished: inout Set<UUID>) {
@@ -405,7 +411,11 @@ struct Conversation: Identifiable, Codable {
     speakers.removeAll()
     rejected.removeAll()
     if let speakerNames {
-      let retained = Set(lines.flatMap { [originalSpeaker(for: $0).participant, $0.speakerCorrection?.participant] }.compactMap { $0 })
+      var retained = Set<String>()
+      for line in lines {
+        if let original = originalSpeaker(for: line).participant { retained.insert(original) }
+        if let corrected = line.speakerCorrection?.participant { retained.insert(corrected) }
+      }
       let active = speakerNames.filter { retained.contains($0.key) }
       self.speakerNames = active.isEmpty ? nil : active
       localAliasRevisions = localAliasRevisions?.filter { retained.contains($0.key) }

@@ -1,0 +1,4 @@
+{
+  "private": true,
+  "imports": { "#marks": "./.nsh/marks.ts" }
+}

@@ -101,10 +101,16 @@ struct IssueReportSheet: View {
   }
 
   private func prepare() async {
-    let observations = await store.localDiagnosticHistory?.recentButtons(from: request.range.lowerBound, to: request.range.upperBound)
-    guard !Task.isCancelled else { return }
-    preview = DiagnosticShare.make(category: request.category, appVersion: store.update.currentVersion,
-      systemVersion: ProcessInfo.processInfo.operatingSystemVersion, range: request.range,
+    preview = try? await request.preview(store: store)
+  }
+}
+
+extension IssueReportRequest {
+  @MainActor func preview(store: ViewerStore) async throws -> DiagnosticShare {
+    let observations = await store.localDiagnosticHistory?.recentButtons(from: range.lowerBound, to: range.upperBound)
+    try Task.checkCancellation()
+    return DiagnosticShare.make(category: category, appVersion: store.update.currentVersion,
+      systemVersion: ProcessInfo.processInfo.operatingSystemVersion, range: range,
       recovery: .unresolved, buttons: observations?.buttons ?? [], incomplete: observations?.incomplete ?? true,
       chinese: LanguageStore.shared.resolved == .zh)
   }

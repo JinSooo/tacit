@@ -18,6 +18,7 @@ final class LiveAudioLevel: @unchecked Sendable {
 
   private let latest = CurrentValueSubject<Sample, Never>(Sample(loudness: 0, time: .distantPast))
   let updates: AnyPublisher<Sample, Never>
+  var currentLevel: Double { latest.value.level(at: .now) }
 
   init() {
     updates = latest.receive(on: DispatchQueue.main).eraseToAnyPublisher()

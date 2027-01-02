@@ -169,7 +169,6 @@ private fun TrialStage.guide() = when (this) {
         TrialStage.StartNotSaved -> R.string.trial_start_not_saved
         else -> R.string.trial_purpose
     }
-    val accent = tacitColors.accent
     Row(Modifier.fillMaxWidth().heightIn(min = 48.dp)
         .toggleable(value = on, role = Role.Switch, enabled = !checking) {
             if (on || pending) onCancel() else start()
@@ -177,13 +176,11 @@ private fun TrialStage.guide() = when (this) {
         Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
         SettingsGlyph(PhIcons.PhoneCall)
         Column(Modifier.weight(1f).padding(vertical = 8.dp)) {
-            Text(strings.text(R.string.trial_title), style = MaterialTheme.typography.bodyLarge,
-                fontWeight = FontWeight.Medium)
+            Text(strings.text(R.string.trial_title), style = MaterialTheme.typography.bodyLarge)
             if (!interrupted) SettingHint(strings.text(hint), Modifier.padding(top = 2.dp),
                 color = if (recovery != null || stage == TrialStage.StartNotSaved) tacitColors.attention else tacitColors.muted)
         }
-        Switch(on, null, enabled = !checking,
-            colors = SwitchDefaults.colors(checkedTrackColor = accent, checkedThumbColor = tacitColors.paper))
+        RecordingSwitch(on, enabled = !checking)
     }
     val help = when (recovery) {
         CallRestore.Wifi -> R.string.trial_wifi_settings to onWifi
@@ -202,6 +199,7 @@ private fun TrialStage.guide() = when (this) {
         }
     }
     if (interrupted) {
+        val accent = tacitColors.accent
         // A link inside a switch would share the switch's touch target.
         Text(buildAnnotatedString {
             append(strings.text(R.string.trial_interrupted_status))

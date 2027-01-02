@@ -1,5 +1,5 @@
 import { signal } from "nsh";
-import { invoke as command } from "../bridge";
+import { invoke as command, onMac } from "../bridge";
 import { read } from "../useResource";
 import type { Quality } from "../transcriptionQuality";
 
@@ -13,6 +13,7 @@ export interface TranscriptionSettings {
   quality?: string;
 }
 export interface TranscriptionStatus {
+  recordingNotice?: string;
   settings: TranscriptionSettings;
   qualities: Quality[];
   installed: Quality[];
@@ -28,6 +29,8 @@ function publish(status: TranscriptionStatus) {
 }
 export const transcriptionApi = {
   status: () => command<TranscriptionStatus>("audio_transcription_status"),
+  editor: () => command<TranscriptionStatus>("audio_transcription_status", { editor: true }),
+  prompt: (preset: string) => command<TranscriptionStatus>("mac_transcription_key", { preset }).then(publish),
   save: (update: TranscriptionSettings) =>
     command<TranscriptionStatus>("audio_transcription_save", { update }).then(publish),
   quality: (quality: Quality, allowDownload: boolean) =>
@@ -38,4 +41,4 @@ export const transcriptionApi = {
   test: () => command<void>("audio_transcription_test"),
 };
 
-export const readTranscription = () => read(transcriptionApi.status, { revision });
+export const readTranscription = (editor = false) => read(editor && onMac() ? transcriptionApi.editor : transcriptionApi.status, { revision });

@@ -23,11 +23,13 @@ export function AudioDetail(p: { paused: boolean }) {
   const problems = () => (!audio() ? [] : p.paused ? w.maintenanceProblems(audio()!) : w.problems(audio()!));
   const setting = () => {
     const stored = microphones.value()?.setting;
+    if (microphones.value()?.choices && stored) return stored;
     return !stored || stored === "auto" ? "builtin" : stored;
   };
   function devices() {
     const data = microphones.value(),
       devices = data?.devices ?? [];
+    if (data?.choices) return data.choices;
     const known =
       setting() === "builtin" || setting() === "system" || devices.some((device) => device.id === setting());
     return [
@@ -51,7 +53,7 @@ export function AudioDetail(p: { paused: boolean }) {
   return (
     <>
       <Group title={w.inputDevice}>
-        <Setting title={w.microphone} detail={audio()?.micDevice ?? undefined}>
+        <Setting title={w.microphone} detail={microphones.value()?.device ?? audio()?.micDevice ?? undefined}>
           <Choose
             id="mic-device"
             label={w.microphone}
@@ -75,6 +77,7 @@ export function AudioDetail(p: { paused: boolean }) {
           error={job.error() || microphones.error()}
           retry={microphones.error() ? microphones.reload : undefined}
         />
+        <Each of={microphones.value()?.messages ?? []}>{(line) => <Hint danger={line().warning}>{line().text}</Hint>}</Each>
         <Each of={problems()}>{(text) => <Hint danger={text() !== w.downloadingSpeechModel}>{text()}</Hint>}</Each>
         {issue() ? <Hint danger>{issue()?.guidance}</Hint> : null}
         <Each of={p.paused ? [] : interruptionIntervals(audio(), lang)}>{(text) => <Hint>{text()}</Hint>}</Each>

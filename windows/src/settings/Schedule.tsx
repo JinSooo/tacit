@@ -23,7 +23,7 @@ export function ScheduleLink(p: { usage?: ModelUsage }) {
         ? `今天已用 ${today < 10000 ? count(today, lang) : units(today) + " 万"} token`
         : `${count(today, lang)} tokens today`;
   }
-  return <Link to={{ page: "schedule" }} icon="timer" title={modelWords(lang).schedule} value={usageValue()} />;
+  return <Link to={{ page: "schedule" }} icon="clock" title={modelWords(lang).schedule} value={usageValue()} />;
 }
 
 export function Schedule() {

@@ -1,6 +1,6 @@
 import { computed, signal, type Signal, View } from "nsh";
 import presets from "../../../packages/model-settings/transcription-presets.json";
-import { openLink } from "../bridge";
+import { onMac, openLink } from "../bridge";
 import type { Lang } from "../i18n";
 import { dismiss, lang as language, present } from "../session";
 import { transcriptionQuality, type Quality } from "../transcriptionQuality";
@@ -101,7 +101,7 @@ export function Transcription() {
   // Capture the job before the read. Published changes retire any older read.
   // Keep the form mounted on refresh so its unsaved fields stay intact.
   const task = current;
-  const data = readTranscription();
+  const data = readTranscription(true);
   const loaded = computed(() => !!data.value());
   return (
     <>
@@ -236,6 +236,11 @@ function TranscriptionForm(p: { data: ReturnType<typeof readTranscription>; task
       replacingKey.set(false);
     });
   }
+  function promptKey() {
+    feedback.set(undefined);
+    void job.run(() => transcriptionApi.prompt(saved().preset), (next) => p.data.value.set(next));
+  }
+
   function removeKey() {
     present(() => (
       <Modal
@@ -343,7 +348,7 @@ function TranscriptionForm(p: { data: ReturnType<typeof readTranscription>; task
                       )}
                     </Setting>
                   </View>
-                  {preparing()?.quality === value ? (
+                  {preparing()?.quality === value && !onMac() ? (
                     <Button
                       label={cancel}
                       id="cancel-quality"
@@ -390,7 +395,7 @@ function TranscriptionForm(p: { data: ReturnType<typeof readTranscription>; task
             {status().hasKey && !replacingKey() ? (
               <>
                 <Hint>{l("已设置", "Set")}</Hint>
-                <Button disabled={job.busy()} label={l("更换…", "Replace…")} onPress={() => replacingKey.set(true)} />
+                <Button disabled={job.busy()} label={l("更换…", "Replace…")} onPress={() => onMac() ? promptKey() : replacingKey.set(true)} />
                 <Button
                   disabled={job.busy()}
                   label={l("删除…", "Delete…")}
@@ -399,6 +404,8 @@ function TranscriptionForm(p: { data: ReturnType<typeof readTranscription>; task
                   onPress={removeKey}
                 />
               </>
+            ) : onMac() ? (
+              <Button id="transcription-key" label={l("设置…", "Set…")} disabled={job.busy() || status().keyUnavailable} onPress={promptKey} />
             ) : (
               <>
                 <Field

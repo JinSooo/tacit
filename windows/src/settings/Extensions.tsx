@@ -108,7 +108,7 @@ export function SettingsExtensions(p: { source?: ExtensionSource }) {
     processing = signal(false),
     job = action();
   const available = () => status()?.extensionSources?.available === true;
-  const canDelete = () => ready() && !remote() && !status()?.remote?.binding_error;
+  const canDelete = () => ready() && !remote() && !status()?.remote?.binding_error && status()?.extensionSources?.canDelete !== false;
   const busy = job.busy;
   const form = computed(() => formState(installed(), candidate(), fields()));
   const shown = computed(() => candidate() ?? installed()),
@@ -121,6 +121,8 @@ export function SettingsExtensions(p: { source?: ExtensionSource }) {
   function explain(value: unknown) {
     const message = typeof value === "string" ? value : value instanceof Error ? value.message : "";
     if (message === "plugin_unavailable") return unavailable;
+    if (message === "plugin_operation" || message === "invalid_request" || message === "denied") return operationFailed;
+    if (message === "changed") return l("插件已变化，请重新打开查看。", "The plugin has changed. Open it again to review.");
     if (message === "install_folder_missing")
       return l("找不到安装目录，请重新安装应用。", "Reinstall Tacit to restore the installation folder.");
     if (message === "background_unavailable")
@@ -411,7 +413,7 @@ export function SettingsExtensions(p: { source?: ExtensionSource }) {
                             disabled={busy()}
                             onPress={() =>
                               work(async () => {
-                                const path = await api.pickExtensionPath(grant() === "directory");
+                                const path = await api.pickExtensionPath(grant() === "directory", key);
                                 if (path) change(key, path);
                               })
                             }

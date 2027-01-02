@@ -18,7 +18,7 @@ const timeWidth = () => scaled(lang() === "zh" ? 88 : 144);
 function Time(p: { from: number; to: number; small?: boolean }) {
   return (
     <View style={{ width: p.small ? singleWidth() : timeWidth(), alignItems: "flex-end" }}>
-      <Text style={{ fontVariant: ["tabular-nums"], fontSize: scaled(13), lineHeight: scaled(20), color: c().muted }}>
+      <Text style={{ fontVariant: ["tabular-nums"], fontSize: scaled(12), lineHeight: scaled(20), color: c().muted }}>
         {p.small ? clock(p.from, lang()) : timeRange(p.from, p.to, lang())}
       </Text>
     </View>
@@ -41,19 +41,30 @@ function Activity(p: { block: Block; expanded: boolean; omitted: Set<string>; sh
   return (
     <>
       <Time from={p.block.start} to={p.block.end} small={p.short} />
-      <View style={{ width: scaled(16), paddingTop: scaled(2) }}>
-        {first() ? <SourceIcon app={first()} lang={lang()} size={scaled(16)} /> : null}
+      <View style={{ width: scaled(26), alignItems: "center" }}>
+        {first() ? <SourceIcon app={first()} lang={lang()} size={scaled(26)} /> : null}
       </View>
-      <Stack flex={1} gap={3}>
-        <Row gap={7}>
-          <Label size={scaled(14)} flex={1} bold lines={2}>
-            {p.block.title}
-          </Label>
+      <Stack flex={1} gap={1}>
+        <Row gap={8} wrap style={{ alignItems: "baseline" }}>
+          <View style={{ flexShrink: 1 }}>
+            <Label size={scaled(13)} bold lines={2}>
+              {p.block.title}
+            </Label>
+          </View>
           {p.block.thread?.project_name && !p.short ? (
-            <View style={{ maxWidth: "35%" }}>
-              <Label size={scaled(13)} tone="muted" lines={1}>
-                {p.block.thread?.project_name}
-              </Label>
+            <Row gap={4} style={{ maxWidth: "35%" }}>
+              <Icon name="folder" size={scaled(12)} color={c().muted} />
+              <View style={{ flexShrink: 1 }}>
+                <Label size={scaled(12)} tone="muted" lines={1}>
+                  {p.block.thread?.project_name}
+                </Label>
+              </View>
+            </Row>
+          ) : null}
+          {p.block.privateCount > 0 ? <Hint>{labels.private}</Hint> : null}
+          {p.block.records.some((r) => p.omitted.has(r.id)) ? (
+            <View tooltip={<Tip label={labels.omittedHelp} />}>
+              <Hint>{common.omitted}</Hint>
             </View>
           ) : null}
         </Row>
@@ -61,16 +72,6 @@ function Activity(p: { block: Block; expanded: boolean; omitted: Set<string>; sh
           <Label size={scaled(13)} tone="muted" lines={1}>
             {subtitle()}
           </Label>
-        ) : null}
-        {p.block.privateCount > 0 || p.block.records.some((r) => p.omitted.has(r.id)) ? (
-          <Row wrap>
-            {p.block.privateCount > 0 ? <Hint>{labels.private}</Hint> : null}
-            {p.block.records.some((r) => p.omitted.has(r.id)) ? (
-              <View tooltip={<Tip label={labels.omittedHelp} />}>
-                <Hint>{common.omitted}</Hint>
-              </View>
-            ) : null}
-          </Row>
         ) : null}
       </Stack>
       {!p.short && meta() ? <Hint>{meta()}</Hint> : null}
@@ -166,7 +167,7 @@ export function DayLine(p: {
             marginLeft: rowEdge,
             width: p.short ? singleWidth() : timeWidth(),
             alignItems: "flex-end",
-            paddingTop: 12,
+            paddingTop: 18,
             paddingBottom: 4,
           }}
         >
@@ -189,7 +190,7 @@ export function DayLine(p: {
           gap: p.short ? 8 : scaled(12),
           marginLeft: small() ? (p.short ? 14 : 42) : 0,
           paddingHorizontal: rowEdge,
-          paddingVertical: small() ? 6 : 8,
+          paddingVertical: small() ? 6 : 5,
           borderRadius: 8,
           backgroundColor: p.selected || p.highlight ? c().focus : "transparent",
         }}

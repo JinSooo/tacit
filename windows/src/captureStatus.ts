@@ -14,6 +14,7 @@ export function captureStatus(snapshot: StatusSnapshot, lang: Lang) {
   const t = words(lang), l = (zh: string, en: string) => lang === "zh" ? zh : en;
   const { paused, pausedUntil, settings, delivery: { issue, waiting } } = snapshot;
   const sources = enabledSourceCount(settings, snapshot.extensionSources);
+  if (snapshot.capture) return { ...snapshot.capture, sources };
   const recording = !paused && sources > 0;
   const interruption = recording && settings.audio ? audioInterruption(snapshot.audio, lang) : undefined;
   const issues: Record<SaveIssue, string> = {

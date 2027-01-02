@@ -1,3 +1,5 @@
+import { cleanup } from "nsh";
+import { invoke, listen, onMac } from "../bridge";
 import { api, type IncrementalBackupState } from "../api";
 import { formatDateTime } from "../dates";
 import { changed, dismiss, lang, present, remote, t as l } from "../session";
@@ -11,7 +13,12 @@ import { settingsMemory } from "./memory";
 import { RestoreBackupDialog } from "./RestoreBackup";
 
 export function BackupPage() {
+  const recovery = action();
   function show(verifyOnly: boolean) {
+    if (onMac()) {
+      void recovery.run(() => invoke("mac_backup_sheet", { sheet: verifyOnly ? "verify" : "restore" }));
+      return;
+    }
     present(() => (
       <RestoreBackupDialog
         verifyOnly={verifyOnly}
@@ -33,6 +40,7 @@ export function BackupPage() {
             <Button id="restore-backup" label={l("恢复…", "Restore…")} onPress={() => show(false)} />
           </Setting>
         ) : null}
+        {recovery.error() ? <Failure error={recovery.error()} /> : null}
       </Group>
     </>
   );
@@ -108,11 +116,18 @@ function AutomaticBackup() {
     memory = settingsMemory();
   const state = backup.value,
     job = action();
+  if (onMac()) {
+    cleanup(listen("mac-backup-saved", () => {
+      memory.backupKeyHint.set(true);
+      job.clear();
+      backup.reload();
+    }));
+  }
   function save(choose: boolean, confirmed?: string) {
-    const fresh = !state();
+    const fresh = !state() || (onMac() && choose);
     void job.run(async () => {
       try {
-        const parent = choose ? (await api.pickFolder({
+        const parent = choose ? (await api.pickBackupFolder("folder", {
           confirm: l("选择并备份", "Choose and back up"), note: scope(null).description,
         }))?.path : undefined;
         if (choose && !parent) return;
@@ -144,6 +159,10 @@ function AutomaticBackup() {
     ));
   }
   function connect() {
+    if (onMac()) {
+      void job.run(() => invoke("mac_backup_sheet", { sheet: "cloud" }));
+      return;
+    }
     present(() => (
       <CloudBackupDialog
         restoring={false}

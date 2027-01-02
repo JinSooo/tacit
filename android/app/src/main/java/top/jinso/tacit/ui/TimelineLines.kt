@@ -68,6 +68,7 @@ internal fun LocalConversationDays.groupsFor(
     date: LocalDate, timeline: Map<LocalDate, LocalTimelineDay>, localRoots: Set<String>,
     device: String?, phone: String, zone: ZoneId,
 ): List<ReadingGroup> {
+    if (!ready(date)) return emptyList()
     fun on(source: LocalDate) = entries(source, timeline[source], localRoots, device, phone)
     val current = on(date)
     // A mixed row can already open yesterday's complete phone conversation.
@@ -143,7 +144,10 @@ internal sealed interface TimelineLine {
     data class Row(
         val entry: PhoneTimelineEntry, val dim: Boolean = false, val focus: Boolean = false,
         val member: Boolean = false, val groupHeadingKey: String? = null,
-    ) : TimelineLine {
+    ) : TimelineLine, TimelineAnchor {
+        // The ruler needs every time, but a string key only for the rows
+        // Compose displays or the user actually selects.
+        override val at = entry.start
         override val key get() = entry.key
     }
 

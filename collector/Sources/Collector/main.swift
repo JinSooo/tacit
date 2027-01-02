@@ -291,8 +291,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
     store.onRevision = { [weak self] in
       self?.viewerDataSource.notifyLocalWrite()
+      self?.loadedPanel?.invalidate()
       self?.widgetPublisher?.refresh(invalidate: true)
     }
+    store.invalidatePanel = { [weak self] in self?.loadedPanel?.invalidate() }
     store.onDeviceSettingsUpdate = { [weak self] settings, invitationHubId in
       guard let self, !self.terminating, self.config.allowsLocalHub else { return }
       self.deviceDiscovery.update(settings, invitationHubId: invitationHubId)
@@ -305,6 +307,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     return window
   }
   /// 关窗、锁屏、休眠时，除了正开着的那一页，内存里不留看过的原文。
+  @MainActor private func protectViewer(_ reason: WindowVisibility.Obstruction, active: Bool) {
+    WindowVisibility.obstruct(reason, active: active)
+    weChatImport.publish()
+    if active {
+      loadedPanel?.clearCachedReads()
+      viewer.store.nativeReader?.withdraw()
+      clearReadingMemory()
+    }
+    viewer.store.nativeReader?.visibility(gained: !active)
+    updateSyncForeground()
+  }
+
   @MainActor private func clearReadingMemory() {
     viewerDataSource.clearMemory()
     viewer.store.forgetParkedContent()
@@ -312,7 +326,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
   @MainActor private func resetViewerForBindingChange() {
     guard !terminating else { return }
     widgetPublisher?.clearSnapshot()
-    loadedPanel?.close()
+    loadedPanel?.clearCachedReads()
     viewer.store.resetForBindingChange()
     // Replace the root to discard view-local loaders and expanded raw records.
     viewer.replaceRoot()
@@ -353,7 +367,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
   /// A viewer reset: everything on screen from the old projection, then the cache and widget.
   @MainActor func withdrawViewerForSegmentCut() async throws {
     SegmentCutWithdrawal.shared.withdraw(all: true)
+    loadedPanel?.clearCachedReads()
+    let reader = viewer.store.nativeReader
+    try await reader?.withdrawForCut()
     _ = try await clearLocalViewerCache()
+    reader?.resumeAfterCut()
   }
 
   /// Before the viewer, background services, sharing, backup, scans and uploads.
@@ -637,15 +655,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     weChatImport.start()
     ws.addObserver(forName: NSWorkspace.didLaunchApplicationNotification, object: nil, queue: .main) { [weak self] _ in self?.updateAudio() }
     ws.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] _ in self?.tick() }
-    for name in [NSWorkspace.willSleepNotification, NSWorkspace.screensDidSleepNotification, NSWorkspace.sessionDidResignActiveNotification] {
-      ws.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
-        self?.closeSegment()
-        MainActor.assumeIsolated { self?.clearReadingMemory() }
+    let pairs: [(WindowVisibility.Obstruction, Notification.Name, Notification.Name)] = [
+      (.sleep, NSWorkspace.willSleepNotification, NSWorkspace.didWakeNotification),
+      (.screen, NSWorkspace.screensDidSleepNotification, NSWorkspace.screensDidWakeNotification),
+      (.session, NSWorkspace.sessionDidResignActiveNotification, NSWorkspace.sessionDidBecomeActiveNotification),
+    ]
+    let visibilityChanged: @MainActor @Sendable (WindowVisibility.Obstruction, Bool) -> Void = { [weak self] reason, active in
+      if active { self?.closeSegment() }
+      self?.protectViewer(reason, active: active)
+    }
+    for (reason, off, on) in pairs {
+      for name in [off, on] {
+        ws.addObserver(forName: name, object: nil, queue: .main) { _ in
+          MainActor.assumeIsolated { visibilityChanged(reason, name == off) }
+        }
       }
     }
-    DistributedNotificationCenter.default().addObserver(forName: .init("com.apple.screenIsLocked"), object: nil, queue: .main) { [weak self] _ in
-      self?.closeSegment()
-      MainActor.assumeIsolated { self?.clearReadingMemory() }
+    for locked in [true, false] {
+      let name = Notification.Name(locked ? "com.apple.screenIsLocked" : "com.apple.screenIsUnlocked")
+      DistributedNotificationCenter.default().addObserver(forName: name, object: nil, queue: .main) { _ in
+        MainActor.assumeIsolated { visibilityChanged(.lock, locked) }
+      }
     }
     DistributedNotificationCenter.default().addObserver(forName: .init(Self.showWindowNotification), object: nil, queue: .main) { [weak self] _ in
       MainActor.assumeIsolated { self?.viewer.show() }

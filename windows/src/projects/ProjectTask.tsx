@@ -73,12 +73,19 @@ export function ProjectTask(p: {
             style={{ paddingVertical: 12, paddingHorizontal: rowEdge, flex: 1, gap: 4, borderRadius: 8 }}
             focusVisibleStyle={{ outlineColor: c().accent, outlineWidth: 2 }}
           >
-            <Row gap={6}>
-              <View style={{ flexShrink: 1 }}>
-                <Prose size={17} bold>
-                  {p.task.title}
-                </Prose>
-              </View>
+            <Row gap={6} style={{ alignItems: "baseline" }}>
+              <Row gap={12} wrap style={{ flex: 1, alignItems: "baseline", justifyContent: "space-between" }}>
+                <View style={{ flexShrink: 1 }}>
+                  <Prose size={17} medium tone="ink">
+                    {p.task.title}
+                  </Prose>
+                </View>
+                {p.task.needs_regen ? (
+                  <Hint>{l.pendingSummary}</Hint>
+                ) : p.task.last_ms ? (
+                  <Hint>{l.lastActivity(dayTitle(new Date(p.task.last_ms), lang()))}</Hint>
+                ) : null}
+              </Row>
               <View style={{ opacity: p.active || hovered() ? 1 : 0 }}>
                 <Icon
                   name={p.active ? "caret-down" : "caret-right"}
@@ -87,14 +94,9 @@ export function ProjectTask(p: {
                 />
               </View>
             </Row>
-            {p.task.needs_regen ? (
-              <Hint>{l.pendingSummary}</Hint>
-            ) : p.task.last_ms ? (
-              <Hint>{l.lastActivity(dayTitle(new Date(p.task.last_ms), lang()))}</Hint>
-            ) : null}
             {!p.task.needs_regen && p.task.brief ? <Prose>{p.task.brief}</Prose> : null}
             {!p.task.needs_regen && p.task.open?.length ? (
-              <View style={{ gap: 6, paddingTop: 8 }}>
+              <View style={{ gap: 6, paddingTop: 4 }}>
                 <Each of={p.task.open!.slice(0, 2)}>
                   {(value) => (
                     <Row gap={8} style={{ alignItems: "flex-start" }}>

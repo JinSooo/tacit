@@ -1,6 +1,6 @@
 import { Canvas, signal, View } from "nsh";
 import { api } from "../api";
-import { colorsFor, type Appearance } from "../ui/colors";
+import { colorsFor, type Appearance } from "../../../packages/tacit-ui/theme/colors";
 import { appearance, appearances, palette as c, preference, saveAppearance } from "../appearance";
 import { formatReadingDate, toDayKey } from "../dates";
 import { formatTime } from "../i18n";
@@ -18,7 +18,7 @@ export function General(p: { update?: boolean }) {
     <>
       <Group rows>
         {!remote() ? <BackupLink /> : null}
-        <Link icon="broom" title={t("清理本机空间", "Free up space on this computer")} to={{ page: "spaceCleanup" }} />
+        <Link icon="tray" title={t("清理本机空间", "Free up space on this computer")} to={{ page: "spaceCleanup" }} />
       </Group>
       <Group rows>
         <Startup />
@@ -47,7 +47,7 @@ function BackupLink() {
   }
   return (
     <Link
-      icon="clock-clockwise"
+      icon="arrow-clockwise"
       title={t("自动备份", "Automatic backup")}
       to={{ page: "backup" }}
       value={status()}
@@ -74,7 +74,7 @@ function Startup() {
     <>
       <Setting
         title={w.autoStart}
-        icon="power"
+        icon="app-window"
         help={
           <Help
             title={w.autoStart}
@@ -86,10 +86,12 @@ function Startup() {
           id="autostart"
           label={w.autoStart}
           value={!!saved.value()}
-          disabled={job.busy() || saved.value() === undefined}
+          disabled={job.busy() || saved.value() === undefined || local()?.loginInstalled === false}
           change={set}
         />
       </Setting>
+      {local()?.loginMixed ? <Hint>{t("部分启动项已关闭，请重新设置。", "Some login items are disabled. Set this again to update them.")}</Hint> : null}
+      {local()?.loginInstalled === false ? <Hint>{t("安装后即可设置开机自启。", "Install Tacit to start it at login.")}</Hint> : null}
       <Failure
         error={saved.error()}
         retry={saved.reload}
@@ -105,7 +107,7 @@ function DisplayLanguage() {
   return (
     <>
       <Setting
-        icon="translate"
+        icon="globe"
         title={w.language}
         help={
           <Help
@@ -177,7 +179,7 @@ function MiniTimeline(p: { option: Appearance }) {
 function Look() {
   const names = { system: t("跟随系统", "Follow system"), light: t("浅色", "Light"), dark: t("深色", "Dark") };
   return (
-    <Setting icon="sun-dim" title={t("外观", "Appearance")} top>
+    <Setting icon="sun-horizon" title={t("外观", "Appearance")} top>
       <Row gap={14}>
         {appearances.map((option) => {
           const active = () => appearance() === option;
@@ -194,7 +196,7 @@ function Look() {
             >
               <View
                 style={{
-                  padding: 3,
+                  padding: 1,
                   borderWidth: 2,
                   borderRadius: 12,
                   borderColor: active() ? c().accent : "transparent",
@@ -237,7 +239,7 @@ function SoftwareUpdate(p: { update?: boolean }) {
   return (
     <>
       <Setting
-        icon="arrow-circle-up"
+        icon="arrow-up-right"
         title={t("软件更新", "Software update")}
         detail={
           configured() && local()?.version

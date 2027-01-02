@@ -87,6 +87,16 @@ test("after a failed read retry restores hours without changing the day", async 
   await a.press("重试");
   await a.waitFor("id:block-seed-group");
 });
+test("incomplete activity metadata keeps navigation and a retry in the reader", async () => {
+  const a = await open("./Details.tsx", { ...view, platform: "macos" });
+  await a.keyboard.press("alt+5");
+  await a.press("id:detailed");
+  await a.waitFor("重试");
+  expect(a.layout("id:nav-search")).not.toBeNull();
+  expect(a.texts()).toContain("报告");
+  await a.press("重试");
+  await a.waitFor("id:block-seed-group");
+});
 test("a search origin uses its own date and selection, leaving the timeline day alone", async () => {
   const a = await open("./Details.tsx", view);
   await a.press("id:nav-search");

@@ -203,7 +203,7 @@ struct MediaRecordSection: View {
   }
 }
 
-private struct MediaPhotograph: View {
+struct MediaPhotograph: View {
   let item: ImportedMedia
   let client: LocalMediaClient
   @State private var image: CGImage?

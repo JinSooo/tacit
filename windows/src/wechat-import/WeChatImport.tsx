@@ -66,6 +66,7 @@ export function WeChatImport() {
 
 export function WeChatImportDialog(p: {
   view: ImportView;
+  standalone?: (height: number) => void;
   act: (action: ImportAction) => void;
   saving?: boolean;
   error?: boolean;
@@ -84,7 +85,7 @@ export function WeChatImportDialog(p: {
   });
   const close = () => p.act({ type: "close" });
   effect(() => {
-    if (!saved() || p.saving) return;
+    if (p.standalone || !saved() || p.saving) return;
     const timer = setTimeout(close, 1200);
     return () => clearTimeout(timer);
   });
@@ -94,6 +95,7 @@ export function WeChatImportDialog(p: {
   return (
     <Modal
       id="wechat-import"
+      standalone={p.standalone}
       title={title()}
       close={close}
       busy={p.saving}

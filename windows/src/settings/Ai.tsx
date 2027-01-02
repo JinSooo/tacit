@@ -112,7 +112,7 @@ export function Ai() {
                 <Setting
                   expanded={expanded()}
                   id="ai-tasks"
-                  icon="squares-four"
+                  icon="sliders-horizontal"
                   title={w.tasks}
                   onPress={() => expanded.update((v) => !v)}
                 >

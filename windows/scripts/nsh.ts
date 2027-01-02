@@ -1,5 +1,3 @@
-// Keep the compiler and the Windows engine on the same NSH release. A matching
-// local installation works offline. CI downloads the pinned SDK on first use.
 import { createHash } from "node:crypto";
 import {
   existsSync,
@@ -13,67 +11,9 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
-import { homedir } from "node:os";
+import { compiler, run, version } from "../../scripts/nsh-sdk";
 import { enso } from "../src/ui/enso";
 import etch from "../src/assets/tacit-etch.json";
-
-const version = "0.12.0";
-const sdk: Record<string, string> = {
-  "linux-arm64": "f944b07238214d1e625d49dde7a15652d838f759e44524fbe62a3a9ba0d3cbf3",
-  "linux-x86_64": "51bfac1ad4a0cda659142aa786fb90de2f141ef26c8c93571348c13a9a693cb0",
-  "macos-arm64": "630bf19f5a5c056029a3d6d87053ba3432773b0d5abc936663c8932dd75ed5b2",
-  "macos-x86_64": "c916ac8ee3759f7e00db51b7b743e4acc367d6373632f37e61d9b019d578a10f",
-  "windows-arm64": "d1f85ef423a95f34018ac3995e8ffd6a31f163f0d7d5bff82ad8c7e27293a606",
-  "windows-x86_64": "d2301b25c0356f74ff3fdbcf738a527f0eaec168ede43b5263639e7460073430",
-};
-
-function run(...cmd: string[]) {
-  const result = Bun.spawnSync(cmd, { stdout: "inherit", stderr: "inherit", stdin: "inherit" });
-  if (!result.success) process.exit(result.exitCode || 1);
-}
-
-function matchesCompiler(binary: string) {
-  const result = Bun.spawnSync([binary, "--version"]);
-  return result.success && result.stdout.toString().trim().split(/\s+/)[1] === version;
-}
-
-function compiler() {
-  const local = Bun.which("nsh");
-  if (local && matchesCompiler(local)) return local;
-  const windows = process.platform === "win32";
-  const platform = windows ? "windows" : process.platform === "darwin" ? "macos" : process.platform;
-  const name = platform + "-" + (process.arch === "x64" ? "x86_64" : process.arch);
-  if (!sdk[name]) throw new Error("No NSH SDK for " + name);
-  const root = join(homedir(), ".cache", "tacit-nsh");
-  const home = join(root, version + "-" + name);
-  const binary = join(home, "bin", windows ? "nsh.exe" : "nsh");
-  if (!existsSync(binary)) {
-    mkdirSync(root, { recursive: true });
-    const temp = mkdtempSync(join(root, "download-"));
-    try {
-      const file = "nsh-" + name + (windows ? ".zip" : ".tar.gz");
-      const archive = join(temp, file);
-      run(
-        "curl",
-        "-fLsS",
-        "--retry",
-        "3",
-        "-o",
-        archive,
-        "https://github.com/longbridge/nsh/releases/download/v" + version + "/" + file,
-      );
-      if (createHash("sha256").update(readFileSync(archive)).digest("hex") !== sdk[name])
-        throw new Error("NSH archive checksum mismatch");
-      run("tar", "-xf", archive, "-C", temp);
-      if (!existsSync(binary)) renameSync(join(temp, "nsh"), home);
-    } finally {
-      rmSync(temp, { recursive: true, force: true });
-    }
-  }
-  if (!matchesCompiler(binary)) throw new Error("The cached NSH compiler does not match " + version);
-  process.env.NSH_HOME = home;
-  return binary;
-}
 
 // The bundle is embedded in Tacit.exe. Inline the small set of Phosphor
 // commands, source marks and service artwork. No network or file grants.
@@ -85,7 +25,7 @@ function artwork() {
     dots-three x x-circle plus minus pencil-simple note-pencil copy share-network bookmark-simple list list-bullets
     rows funnel-simple link info chat-circle microphone microphone-slash waveform user-sound play pause stop lock-key cloud
     database hard-drives desktop devices laptop device-mobile watch globe shield-check power sparkle terminal-window
-    sun-dim timer file-text sliders-horizontal paper-plane-tilt wrench translate warning pause-circle play-circle
+    sun-dim sun-horizon arrow-up-right lock clock timer file-text sliders-horizontal paper-plane-tilt wrench translate warning pause-circle play-circle
     broom arrow-circle-up plus-circle caret-up-down cpu clock-clockwise pulse book-open article mailbox
     arrow-circle-down quotes hourglass globe-simple tray list-magnifying-glass file`
       .trim()
@@ -146,10 +86,54 @@ function artwork() {
   );
 }
 
+// SwiftPM cannot track imports from the desktop reader. Include names as well
+// as contents so deleted sources, branch switches and restored mtimes count.
+function macDigest() {
+  const hash = createHash("sha256");
+  const files = ["../scripts/nsh-sdk.ts", "scripts/nsh.ts", "App.tsx", "Mac.tsx", "tsconfig.json", "nsh.json", "package.json", "bun.lock"];
+  for (const cwd of ["src", "../packages"]) {
+    const entries = new Bun.Glob("**/*.{ts,tsx,js,json,png,svg}").scanSync({ cwd, onlyFiles: true });
+    for (const name of entries) if (!name.includes("node_modules/") && !name.startsWith("tacit-ui/mobile/")) files.push(join(cwd, name));
+  }
+  for (const file of files.sort()) {
+    const data = readFileSync(file);
+    hash.update(file).update("\0").update(String(data.length)).update("\0").update(data);
+  }
+  return hash.digest("hex");
+}
+
 const [action = "build", ...args] = process.argv.slice(2);
+const macOut = "../collector/.build/nsh/ui";
+const bundle = join(macOut, "bundle.nshc");
+const stamp = join(macOut, "sources.sha256");
+const digest = action === "mac" ? macDigest() : "";
+if (action === "mac") {
+  const manifest = Bun.TOML.parse(readFileSync("../collector/NSH/Cargo.toml", "utf8")) as {
+    dependencies: Record<string, { version?: string }>;
+  };
+  if (["nsh-platform-macos", "nsh-engine", "nsh-base"].some(name => manifest.dependencies[name]?.version !== "=" + version))
+    throw new Error("The Mac engine and NSH compiler versions must match.");
+  if (statSync(bundle, { throwIfNoEntry: false })?.size && existsSync(stamp) && readFileSync(stamp, "utf8") === digest)
+    process.exit(0);
+}
+
 const nsh = compiler();
 artwork();
-if (action === "build") {
+if (action === "mac") {
+  run(nsh, "check");
+  mkdirSync(macOut, { recursive: true });
+  const staging = mkdtempSync(join(macOut, "compile-"));
+  try {
+    const output = join(staging, "bundle.nshc");
+    run(nsh, "build", "Mac.tsx", "--release", "--out", staging);
+    if (!statSync(output, { throwIfNoEntry: false })?.size) throw new Error("Missing Mac NSH bytecode");
+    rmSync(stamp, { force: true });
+    renameSync(output, bundle);
+    writeFileSync(stamp, digest);
+  } finally {
+    rmSync(staging, { force: true, recursive: true });
+  }
+} else if (action === "build") {
   // QuickJS bytecode is private to its engine. Fail the build if the Rust
   // host and the trusted compiler are upgraded independently.
   const cargo = Bun.TOML.parse(readFileSync("src-tauri/Cargo.toml", "utf8")) as {

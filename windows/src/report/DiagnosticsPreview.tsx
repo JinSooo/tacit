@@ -1,3 +1,4 @@
+import { invoke, onMac } from "../bridge";
 import { View } from "nsh";
 import { lang as language, ready } from "../session";
 import { Button, Copy, Failure, Footer, Loading, Modal, Prose } from "../ui/Controls";
@@ -11,6 +12,7 @@ export function DiagnosticsPreview() {
     w = reportWords(lang),
     job = action();
   const data = read(async () => {
+    if (onMac()) return invoke<string>("mac_diagnostics");
     const [local, service] = await Promise.all([
       api.diagnostics(),
       ready() ? api.serviceStatus().catch(() => null) : null,

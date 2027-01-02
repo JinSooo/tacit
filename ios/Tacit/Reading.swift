@@ -100,6 +100,10 @@ struct TalkLink: View {
             MatchedText(value: speaker, query: query).lineLimit(1)
           }
           SearchExcerpt(value: hit.line.effectiveText ?? "", query: query)
+          if let subject = talk.activityDescription ?? phone.intelligenceSummary(talk)?.title,
+             subject != hit.line.effectiveText {
+            SwiftUI.Text(subject).font(.footnote).foregroundStyle(Paper.muted).lineLimit(2)
+          }
           if hit.count > 1 {
             SwiftUI.Text(words("\(hit.count) 处匹配", "\(hit.count) matches")).font(.footnote).foregroundStyle(Paper.muted)
           }
@@ -143,9 +147,10 @@ struct TalkLink: View {
       if talk.watchRecording != nil {
         Label("Apple Watch", systemImage: "applewatch")
       } else if hit != nil {
-        Label("iPhone", systemImage: "iphone")
+        Label(words("手机录音", "Phone recording"), systemImage: "iphone")
       } else {
-        Image(systemName: "waveform")
+        Image("RecordingSource").resizable().scaledToFit()
+          .frame(width: 17, height: 17).foregroundStyle(Paper.muted)
           .accessibilityLabel(repeatedExcerpt ? words("本机录音", "Local recording") : words("录音", "Recording"))
       }
     }
@@ -193,19 +198,61 @@ struct MatchedText: View {
   }
 }
 
+/// Resolve a row by its position in the exact book that was searched. Retain
+/// only the matches, not a second copy of every conversation in the library.
+struct PhoneSearchResults {
+  struct Row<Hit: Identifiable>: Identifiable where Hit.ID == UUID {
+    let offset: Int
+    let hit: Hit
+    var id: UUID { hit.id }
+
+    func resolve<Item: Identifiable>(in items: [Item]) -> Item? where Item.ID == UUID {
+      guard items.indices.contains(offset), items[offset].id == id else { return nil }
+      return items[offset]
+    }
+  }
+
+  private let needle: String
+  private let revision: Int
+  let runs: [ReaderRun<Row<SearchHit>>]
+  let media: [Row<MediaHit>]
+  var isEmpty: Bool { runs.isEmpty && media.isEmpty }
+
+  init?(book: Daybook, needle: String) {
+    guard !needle.isEmpty else { return nil }
+    self.needle = needle
+    revision = book.revision
+    var hits: [Row<SearchHit>] = []
+    for (offset, talk) in book.talks.enumerated() {
+      if offset.isMultiple(of: 32) && Task.isCancelled { return nil }
+      if let hit = talk.firstHit(matching: needle) { hits.append(Row(offset: offset, hit: hit)) }
+    }
+    runs = ReaderRun.split(hits, canGroup: { _ in true })
+    var files: [Row<MediaHit>] = []
+    for (offset, file) in book.media.enumerated() {
+      if offset.isMultiple(of: 32) && Task.isCancelled { return nil }
+      if let hit = file.match(needle) { files.append(Row(offset: offset, hit: hit)) }
+    }
+    media = files
+  }
+
+  func current(query: String, revision: Int) -> Self? {
+    query == needle && revision == self.revision ? self : nil
+  }
+}
+
 struct SearchPage: View {
   @Environment(Phone.self) private var phone
   @State private var query = ""
-  @State private var hits: [SearchHit] = []
-  @State private var mediaHits: [MediaHit] = []
-  @State private var searching = false
+  @State private var results: PhoneSearchResults?
   @State private var noMessages: String?
   @State private var noComputerResults: String?
   @FocusState private var focused: Bool
 
   var body: some View {
     let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
-    VStack(spacing: 20) {
+    let visible = results?.current(query: needle, revision: phone.book.revision)
+    VStack(spacing: 16) {
       HStack(spacing: 0) {
         Image(systemName: "magnifyingglass")
           .dynamicTypeSize(...DynamicTypeSize.accessibility1)
@@ -221,46 +268,46 @@ struct SearchPage: View {
       ScrollView {
         LazyVStack(alignment: .leading, spacing: 20) {
           if !needle.isEmpty {
-            ForEach(mediaHits) { hit in
-              if let item = phone.book.media.first(where: { $0.id == hit.id }) {
-                MediaSearchRow(item: item, hit: hit, query: needle)
+            ForEach(visible?.media ?? []) { row in
+              if let item = row.resolve(in: phone.book.media) {
+                MediaSearchRow(item: item, hit: row.hit, query: needle)
               }
             }
-            WeChatSearchSection(query: needle, empty: { empty in noMessages = empty ? needle : nil })
+            if !phone.book.weChatDays.isEmpty {
+              WeChatSearchSection(query: needle, empty: { empty in noMessages = empty ? needle : nil })
+            }
             if phone.connection.canView {
               ComputerSearchSection(query: needle, send: phone.connection.viewerRequest(phone), localDevice: phone.connection.lastDevice,
                                     localRecordIDs: phone.book.localRecordIDs) { empty in noComputerResults = empty ? needle : nil }
             }
           }
-          if !needle.isEmpty && searching {
+          if !needle.isEmpty && visible == nil {
             PaperLoading(words("正在查找…", "Looking up…"))
-          } else if !needle.isEmpty && hits.isEmpty && mediaHits.isEmpty &&
+          } else if !needle.isEmpty && visible?.isEmpty == true &&
               (phone.book.weChatDays.isEmpty || noMessages == needle) &&
               (!phone.connection.canView || noComputerResults == needle) {
             SwiftUI.Text(words("这部手机上没有找到。", "No matches on this iPhone.")).foregroundStyle(Paper.muted)
           }
-          ForEach(hits) { hit in
-            if let talk = phone.book.talks.first(where: { $0.id == hit.id }) {
-              TalkLink(talk: talk, hit: hit, query: needle)
-            }
+          ForEach(visible?.runs ?? []) { run in
+            ReaderItems(items: run.compactMap { row in
+              row.resolve(in: phone.book.talks).map { .recording(ReaderTalk(talk: $0, hit: row.hit)) }
+            }, query: needle)
           }
         }
       }.scrollDismissesKeyboard(.immediately)
     }
-    .padding(.horizontal, 20).padding(.top, 8)
+    .padding(.horizontal, MobileLayout.gutter).padding(.top, 8)
     .page(words("搜索", "Search"))
     .onAppear { if query.isEmpty { focused = true } }
     .task(id: SearchKey(query: needle, revision: phone.book.revision)) {
-      hits = []
-      mediaHits = []
-      guard !needle.isEmpty else { searching = false; return }
-      searching = true
+      results = nil
+      guard !needle.isEmpty else { return }
       do { try await Task.sleep(for: .milliseconds(160)) } catch { return }
       let book = phone.book
-      let found = await Task.detached(priority: .userInitiated) { (book.search(needle), book.mediaMatches(needle)) }.value
+      let search = Task.detached(priority: .userInitiated) { PhoneSearchResults(book: book, needle: needle) }
+      let found = await withTaskCancellationHandler { await search.value } onCancel: { search.cancel() }
       guard !Task.isCancelled else { return }
-      (hits, mediaHits) = found
-      searching = false
+      results = found
     }
   }
 

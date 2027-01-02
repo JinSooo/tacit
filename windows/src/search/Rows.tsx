@@ -7,14 +7,37 @@ import { formatTime, type Lang } from "../i18n";
 import { lang, openSearchResult, search, t } from "../session";
 import { SourceIcon } from "../SourceIcons";
 import { recordSourceApp, searchSourceName, sourceLabel } from "../sources";
-import { rowEdge, textInset, timeGutter, timeWidth } from "../ui/layout";
+import { rowEdge, textInset, timeGutter } from "../ui/layout";
 import { scaled } from "../ui/readingSize";
 import { SegmentRow, TimeColumn } from "../timeline/SegmentRow";
-import { Button, Hint, Icon, Label, Prose, Row, Tip } from "../ui/Controls";
+import { Button, headingWeight, Hint, Icon, Label, Prose, Row, Tip } from "../ui/Controls";
 import { MatchText } from "./MatchText";
 import type { SearchRecord } from "./snippet";
 import { read } from "../useResource";
 import type { Hit } from "./hits";
+
+function disclosureTitle(hit: Extract<Hit, { kind: "disclosure" }>) {
+  return hit.expanded
+    ? t("收起", "Show fewer")
+    : t("另有 " + hit.count + " 条匹配", hit.count + (hit.count === 1 ? " more match" : " more matches"));
+}
+
+// With the insertion point still in the search field, keyboard selection
+// moves independently from the screen reader's focus.
+export function matchLabel(hit: Hit): string {
+  switch (hit.kind) {
+    case "date":
+      return hit.date;
+    case "item":
+      return hit.item.title;
+    case "record":
+      return hit.record.snippet?.map((part) => part.text).join("") || searchHeading(hit.record, lang());
+    case "mark":
+      return hit.mark.text || hit.mark.title || searchSourceName(hit.mark.source, lang());
+    case "disclosure":
+      return disclosureTitle(hit);
+  }
+}
 
 export function SearchRow(p: {
   hit: Hit;
@@ -28,7 +51,7 @@ export function SearchRow(p: {
     switch (hit.kind) {
       case "date":
         return (
-          <Row style={{ paddingTop: 12, paddingHorizontal: rowEdge, paddingBottom: 4 }}>
+          <Row style={{ paddingTop: 14, paddingHorizontal: rowEdge, paddingBottom: 1 }}>
             <DateHeading date={hit.date} open={() => openSearchResult({ day: hit.date })} />
           </Row>
         );
@@ -49,7 +72,7 @@ export function SearchRow(p: {
         );
       }
       case "record":
-        return <RecordHit record={hit.record} excerpt={hit.excerpt} open={p.open} />;
+        return <RecordHit record={hit.record} excerpt={hit.excerpt} selected={p.selected} open={p.open} />;
       case "disclosure":
         return (
           <Row style={{ paddingLeft: rowEdge + textInset() - 8 }}>
@@ -57,11 +80,7 @@ export function SearchRow(p: {
               id={"matches-" + hit.item}
               kind="link"
               icon={hit.expanded ? "caret-down" : "caret-right"}
-              label={
-                hit.expanded
-                  ? t("收起", "Show fewer")
-                  : t("另有 " + hit.count + " 条匹配", hit.count + (hit.count === 1 ? " more match" : " more matches"))
-              }
+              label={disclosureTitle(hit)}
               onPress={p.open}
             />
           </Row>
@@ -70,6 +89,7 @@ export function SearchRow(p: {
         return (
           <View
             accessibilityLabel={hit.mark.title || searchSourceName(hit.mark.source, lang())}
+            accessibilityState={{ selected: p.selected }}
             role="button"
             focusable
             testID={"mark-" + hit.mark.id}
@@ -124,7 +144,7 @@ function location(record: SearchRecord) {
   return record.context?.repo ?? record.context?.cwd;
 }
 
-function RecordHit(p: { record: SearchRecord; open: () => void; excerpt: boolean }) {
+function RecordHit(p: { record: SearchRecord; open: () => void; excerpt: boolean; selected: boolean }) {
   const app = computed(() => recordSourceApp(p.record));
   const place = computed(() => !p.record.snippet && location(p.record));
   const duration = computed(() => recordDuration(p.record));
@@ -138,8 +158,9 @@ function RecordHit(p: { record: SearchRecord; open: () => void; excerpt: boolean
       role="button"
       focusable
       testID={"hit-" + p.record.id}
+      accessibilityState={{ selected: p.selected }}
       onPress={p.open}
-      tooltip={p.excerpt ? <Tip label={sourceLabel(app(), lang())} /> : undefined}
+      tooltip={p.excerpt ? <Tip label={time()[0] + " · " + sourceLabel(app(), lang())} /> : undefined}
       hoverStyle={{ backgroundColor: c().wash }}
       focusVisibleStyle={{ outlineColor: c().accent, outlineWidth: 2 }}
       style={{
@@ -151,43 +172,35 @@ function RecordHit(p: { record: SearchRecord; open: () => void; excerpt: boolean
       }}
     >
       {p.excerpt ? (
-        <View style={{ width: timeWidth(), paddingTop: scaled(3) }}>
-          <Text
-            style={{ fontSize: scaled(13), lineHeight: scaled(20), fontVariant: ["tabular-nums"], color: c().muted }}
-          >
-            {time()[0]}
-          </Text>
+        <View style={{ width: textInset(), alignItems: "flex-end", paddingRight: scaled(8), paddingTop: scaled(4) }}>
+          <Icon name="quotes" size={scaled(13)} color={c().muted} />
         </View>
       ) : (
-        <TimeColumn times={time()} />
+        <>
+          <TimeColumn times={time()} />
+          <View style={{ width: timeGutter(), alignItems: "center" }}>
+            <SourceIcon app={app()} lang={lang()} size={scaled(26)} />
+          </View>
+        </>
       )}
-      <View style={{ width: timeGutter(), paddingTop: scaled(3), alignItems: "center" }}>
-        {!p.excerpt ? <SourceIcon app={app()} lang={lang()} size={scaled(16)} /> : null}
-      </View>
-      <View style={{ flex: 1, gap: 4 }}>
-        {p.excerpt ? null : (
-          <Row>
-            <Label
-              flex={1}
-              size={scaled(p.record.snippet ? 13 : 15)}
-              tone={p.record.snippet ? "muted" : "ink"}
-              lines={1}
-              bold
-            >
-              <MatchText text={searchHeading(p.record, lang())} query={search().query} />
-            </Label>
-            <RecordBadges records={[p.record]} />
-            {duration() >= 60_000 ? <Hint>{durationText(duration(), lang())}</Hint> : null}
-          </Row>
-        )}
+      <View style={{ flex: 1, gap: 2 }}>
         {p.record.snippet?.length ? (
           <Row style={{ alignItems: "flex-start" }}>
-            <Text style={{ flex: 1, fontSize: scaled(15), lineHeight: scaled(26), color: c().body, numberOfLines: 5 }}>
+            <Text
+              style={{
+                flex: 1,
+                fontSize: scaled(15),
+                lineHeight: scaled(p.excerpt ? 26 : 22),
+                fontWeight: p.excerpt ? 400 : headingWeight(),
+                color: p.excerpt ? c().body : c().ink,
+                numberOfLines: 5,
+              }}
+            >
               {p.record.snippet.map((part) => (
                 <Text
                   style={{
                     backgroundColor: part.isMatch ? c().mark : "transparent",
-                    color: part.isMatch ? c().ink : c().body,
+                    color: part.isMatch || !p.excerpt ? c().ink : c().body,
                   }}
                 >
                   {part.text}
@@ -196,9 +209,23 @@ function RecordHit(p: { record: SearchRecord; open: () => void; excerpt: boolean
             </Text>
             {p.excerpt ? <RecordBadges records={[p.record]} /> : null}
           </Row>
-        ) : place() ? (
-          <Hint>{place()}</Hint>
         ) : null}
+        {!p.excerpt ? (
+          <Row>
+            <Label
+              flex={1}
+              size={scaled(p.record.snippet ? 12 : 15)}
+              tone={p.record.snippet ? "muted" : "ink"}
+              lines={1}
+              bold={!p.record.snippet}
+            >
+              <MatchText text={searchHeading(p.record, lang())} query={search().query} />
+            </Label>
+            <RecordBadges records={[p.record]} />
+            {duration() >= 60_000 ? <Hint>{durationText(duration(), lang())}</Hint> : null}
+          </Row>
+        ) : null}
+        {place() ? <Hint>{place()}</Hint> : null}
       </View>
     </View>
   );

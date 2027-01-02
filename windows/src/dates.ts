@@ -31,8 +31,16 @@ export function formatDateTimeSeconds(value: string | number | Date, lang: Lang)
 }
 
 export function dateTimeSecondsFormatter(lang: Lang, timeOnly = false) {
-  return new Intl.DateTimeFormat(regionalLocale(lang), { dateStyle: timeOnly ? undefined : "medium", timeStyle: "medium",
-    hourCycle: lang === "zh" ? "h23" : undefined });
+  // NSH can fall back to English month names for a Chinese UI on a
+  // non-Chinese system. Use the same local calendar as the recording list.
+  if (lang === "zh") {
+    return { format(date: Date) {
+      if (!Number.isFinite(date.getTime())) return "";
+      const clock = [date.getHours(), date.getMinutes(), date.getSeconds()].map(pad).join(":");
+      return timeOnly ? clock : `${date.getFullYear()}年${date.getMonth() + 1}月${date.getDate()}日 ${clock}`;
+    } };
+  }
+  return new Intl.DateTimeFormat(regionalLocale(lang), { dateStyle: timeOnly ? undefined : "medium", timeStyle: "medium" });
 }
 
 /** The widget's day heading on the Mac (`L10n.dayHeader`): "12月18日 星期四", "Thursday, December 18". */

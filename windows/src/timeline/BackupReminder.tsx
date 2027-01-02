@@ -1,5 +1,6 @@
 import { settingsMemory } from "../settings/memory";
 import { api } from "../api";
+import { invoke, onMac } from "../bridge";
 import { preference, remember } from "../appearance";
 import { lang, settings, t } from "../session";
 import { backupErrorText } from "../settings/backupError";
@@ -15,7 +16,9 @@ export function BackupReminder(p: { records?: number }) {
   function start() {
     void job.run(
       async () => {
-        const folder = await api.pickBackupDestination();
+        const folder = onMac()
+          ? (await invoke<{ path: string } | null>("mac_backup_folder", { kind: "folder" }))?.path
+          : await api.pickBackupDestination();
         if (!folder) return false;
         await api.saveIncrementalBackup(folder);
         return true;

@@ -188,7 +188,7 @@ export function Reader(p: { render: (page: PageRoute, projects: () => Project[])
     return p.render(value, projects);
   }
   return (
-    <View style={{ flex: 1, backgroundColor: c().bg }}>
+    <View style={{ flex: 1 }}>
       <WindowToolbar
         projects={projects()}
         report={p.report}
@@ -199,7 +199,7 @@ export function Reader(p: { render: (page: PageRoute, projects: () => Project[])
       />
       <View style={{ flex: 1, flexDirection: "row" }}>
         {!collapsed() ? <Sidebar projects={projects()} reads={count()} report={p.report} /> : null}
-        <View style={{ flex: 1 }}>
+        <View style={{ flex: 1, backgroundColor: c().bg }}>
           {notice() ? (
             <Row style={{ paddingHorizontal: 22, paddingBottom: 8 }}>
               <Label tone="accent" flex={1}>

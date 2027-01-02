@@ -1,0 +1,25 @@
+[package]
+name = "tacit-mac-ui"
+edition = "2024"
+version = "0.1.0"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+nsh-platform-macos = { version = "=0.12.0", default-features = false, features = ["js", "svg", "crypto"] }
+nsh-engine = { version = "=0.12.0", default-features = false }
+nsh-base = { version = "=0.12.0", default-features = false }
+serde_json = "1"
+# Swift.String bridges to __StringStorage. Its getCharacters:range: encodes
+# NSRange as {?=qq}, while AppKit uses {_NSRange=QQ}. objc2's debug-only
+# encoding check aborts the process on that ABI-equivalent struct, including
+# NSTextInputClient.insertText. relax-sign-encoding only covers scalars.
+objc2 = { version = "0.6.5", features = ["disable-encoding-assertions"] }
+
+[profile.dev]
+debug = 0
+
+[profile.release]
+strip = "symbols"

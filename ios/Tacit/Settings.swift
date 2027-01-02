@@ -2,20 +2,29 @@ import SwiftUI
 
 struct PreferenceLabel: View {
   let text: String
-  let symbol: String
+  let icon: Image
+  private let artwork: Bool
   @ScaledMetric(relativeTo: .body) private var iconWidth: CGFloat = 22
 
   init(_ text: String, _ symbol: String) {
     self.text = text
-    self.symbol = symbol
+    self.icon = Image(systemName: symbol)
+    self.artwork = false
+  }
+
+  init(_ text: String, artwork: String) {
+    self.text = text
+    self.icon = Image(artwork).resizable()
+    self.artwork = true
   }
 
   var body: some View {
-    HStack(alignment: .firstTextBaseline, spacing: 12) {
-      Image(systemName: symbol)
+    let size = min(iconWidth, 34)
+    HStack(alignment: artwork ? .center : .firstTextBaseline, spacing: 12) {
+      icon
         .font(.body.weight(.regular))
         .dynamicTypeSize(...DynamicTypeSize.accessibility1)
-        .foregroundStyle(Paper.text).frame(width: min(iconWidth, 34))
+        .foregroundStyle(Paper.text).frame(width: size, height: artwork ? size : nil)
         .accessibilityHidden(true)
       SwiftUI.Text(text).foregroundStyle(Paper.ink).fixedSize(horizontal: false, vertical: true)
     }
@@ -123,7 +132,7 @@ struct SettingsPage: View {
           PreferenceLabel(words("手机对话总结", "Conversation summaries"), "text.alignleft")
         }
         NavigationLink { WeChatImportPage() } label: {
-          PreferenceLabel(words("微信记录", "WeChat history"), "bubble.left.and.bubble.right")
+          PreferenceLabel(words("微信记录", "WeChat history"), artwork: "WeChatSource")
         }
       }
 
@@ -183,6 +192,7 @@ struct SettingsPage: View {
       }
     }
     .font(Paper.body).scrollContentBackground(.hidden).page(words("设置", "Settings"))
+    .modifier(SettingsPaperReflection())
     .onDisappear { phone.stopPlayback() }
     .confirmationDialog(words("撤销声音确认？", "Forget your voice?"), isPresented: $forget, titleVisibility: .visible) {
       Button(words("撤销确认", "Forget voice"), role: .destructive) { phone.forget() }

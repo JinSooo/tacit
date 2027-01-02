@@ -179,24 +179,7 @@ struct TranscriptShareSheet: View {
               TranscriptChoice(original: $whole, scope: scope)
                 .onChange(of: whole) { copied = nil }
             }
-            ScrollView {
-              if whole, !preview.whole.isEmpty {
-                LazyVStack(alignment: .leading, spacing: 24) {
-                  ForEach(Array(preview.turns.enumerated()), id: \.offset) { _, turn in
-                    VStack(alignment: .leading, spacing: 6) {
-                      if !turn.speaker.isEmpty {
-                        SwiftUI.Text(turn.speaker).font(.subheadline.weight(.semibold)).foregroundStyle(Paper.ink)
-                          .accessibilityAddTraits(.isHeader)
-                      }
-                      SwiftUI.Text(turn.text).font(Paper.body).foregroundStyle(Paper.text).lineSpacing(7)
-                    }
-                  }
-                }.padding(.vertical, 8)
-              } else {
-                SwiftUI.Text(text).font(.system(.body, design: .serif)).foregroundStyle(Paper.text).lineSpacing(7)
-                  .frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 8)
-              }
-            }.id(whole)
+            TranscriptPreviewReader(preview: preview, whole: whole).id(whole)
           }.padding(20)
             .toolbar {
               ToolbarItemGroup(placement: .bottomBar) {
@@ -238,6 +221,6 @@ struct TranscriptShareSheet: View {
 }
 
 @MainActor
-func copyTranscript(_ text: String) {
-  UIPasteboard.general.setItems([[UTType.plainText.identifier: text]], options: [.localOnly: true])
+func copyTranscript(_ text: String, to pasteboard: UIPasteboard = .general) {
+  pasteboard.setItems([[UTType.plainText.identifier: text]], options: [.localOnly: true])
 }

@@ -18,6 +18,9 @@ struct RecordingNotice: View {
   }
 
   var body: some View {
+    let idle = phone.status == .off && !first && !showingWatch && !reserving &&
+      !phone.canStopRecording && !phone.restoringAudio && receipt == nil
+    let consent = words("开始录音前，请征得在场人员同意。", "Get everyone’s consent before recording.")
     VStack(alignment: .leading, spacing: hasHistory ? 5 : 8) {
       if showingWatch && !reserving {
         ZStack(alignment: .topLeading) {
@@ -30,6 +33,10 @@ struct RecordingNotice: View {
         FirstRecording(welcome: welcome)
       } else if live || reserving {
         liveControls
+      } else if idle {
+        RecordingPrompt(title: recorded ? stopped : phone.recordingTitle, consent: consent) {
+          phone.setRecording(true)
+        }
       } else {
         ViewThatFits(in: .horizontal) {
           HStack(spacing: 8) {
@@ -59,9 +66,10 @@ struct RecordingNotice: View {
         }
       }
       if phone.status == .off && !first && (!showingWatch || phone.relay.needsWatchCheck) {
-        SwiftUI.Text(words("开始录音前，请征得在场人员同意。", "Get everyone’s consent before recording."))
-          .font(hasHistory || recorded ? .footnote : Paper.body)
-          .foregroundStyle(Paper.text).fixedSize(horizontal: false, vertical: true)
+        if !idle {
+          SwiftUI.Text(consent).font(hasHistory || recorded ? .footnote : Paper.body)
+            .foregroundStyle(Paper.text).fixedSize(horizontal: false, vertical: true)
+        }
         if let notice = phone.downloadNotice {
           SwiftUI.Text(notice).font(.footnote).foregroundStyle(Paper.muted)
             .fixedSize(horizontal: false, vertical: true)
@@ -279,7 +287,7 @@ struct RecordingNotice: View {
 
   private var heading: some View {
     HStack(spacing: 8) {
-      RecordingSignal(status: phone.status)
+      if phone.status != .off { RecordingSignal(status: phone.status) }
       if (phone.status == .saving && !phone.enabled) || receipt != nil {
         VStack(alignment: .leading, spacing: 3) {
           SwiftUI.Text(stopped).font(.headline).foregroundStyle(Paper.ink)
@@ -305,9 +313,9 @@ struct RecordingNotice: View {
   private func startButton(compact: Bool) -> some View {
     let title = words("开始录音", "Start recording")
     return Button { phone.setRecording(true) } label: {
-      Label(compact ? words("开始", "Start") : title, systemImage: "record.circle")
+      Label(compact ? words("开始", "Start") : title, systemImage: "mic.fill")
     }
-    .buttonStyle(RecordControl(primary: true))
+    .buttonStyle(RecordControl(kind: .primary))
     .accessibilityLabel(title)
     .disabled(phone.restoringAudio)
   }
@@ -336,11 +344,11 @@ struct RecordingNotice: View {
     } else if phone.status == .denied {
       Button(words("去设置", "Open Settings")) {
         if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) }
-      }.buttonStyle(PaperActionStyle(primary: true))
+      }.buttonStyle(RecordControl(kind: .tinted))
     } else if phone.status.needsRetry {
-      Button(phone.recoveryLabel) { phone.resume() }.buttonStyle(PaperActionStyle(primary: true))
+      Button(phone.recoveryLabel) { phone.resume() }.buttonStyle(RecordControl(kind: .tinted))
     } else if phone.status == .listening {
-      Button(words("停止回听", "Stop playback")) { phone.stopPlayback() }.buttonStyle(PaperActionStyle())
+      Button(words("停止回听", "Stop playback")) { phone.stopPlayback() }.buttonStyle(RecordControl(kind: .secondary))
     }
     if phone.canStopRecording || reserving {
       let phase = phone.handoffPresentation
@@ -365,7 +373,7 @@ struct RecordingNotice: View {
         } else {
           SwiftUI.Text(label)
         }
-      }.buttonStyle(RecordControl(primary: false)).accessibilityLabel(label)
+      }.buttonStyle(RecordControl(kind: .secondary)).accessibilityLabel(label)
     }
   }
 }
@@ -438,7 +446,7 @@ private struct WatchRecordingControl: View {
           SwiftUI.Text(words("用手机继续", "Continue here"))
         }
       }
-      .buttonStyle(RecordControl(primary: true))
+      .buttonStyle(RecordControl(kind: .primary))
       .disabled(!relay.canContinueOnPhone(interruption))
       .accessibilityLabel(words("用 iPhone 继续录音", "Continue recording on iPhone"))
       .accessibilityIdentifier("recording.handoff")
@@ -465,7 +473,7 @@ private struct WatchRecordingControl: View {
         Label(words("接力", "Handoff"), systemImage: "iphone")
       }
     }
-    .buttonStyle(RecordControl(primary: false))
+    .buttonStyle(RecordControl(kind: .secondary))
     .accessibilityLabel(relay.awaitingRecovery ? words("取消本次自动接力", "Cancel automatic handoff")
       : checking ? words("取消", "Cancel") : source == nil
       ? (relay.needsWatchCheck ? words("录音选项", "Recording options")
@@ -489,7 +497,7 @@ private struct WatchRecordingControl: View {
           Button(words("取消本次自动接力", "Stop auto handoff")) {
             if relay.offer == interruption, relay.armed == interruption.session, relay.phase == .idle { relay.cancel() }
           }
-          .buttonStyle(RecordControl(primary: false))
+          .buttonStyle(RecordControl(kind: .secondary))
           .accessibilityLabel(words("取消本次自动接力", "Turn off auto handoff for this recording"))
         }
       }
@@ -543,21 +551,71 @@ private extension View {
   func recordControlSize() -> some View {
     font(.subheadline.weight(.semibold))
       .padding(.horizontal, 13).padding(.vertical, 7)
-      .frame(minHeight: 44)
+      .frame(minHeight: MobileLayout.button)
+  }
+}
+
+/// Leave the timeline at the reading margin. Only the action carries a symbol.
+private struct RecordingPrompt: View {
+  let title: String
+  let consent: String
+  let start: () -> Void
+  @ScaledMetric(relativeTo: .subheadline) private var iconSize = MobileLayout.recordIcon - 2
+
+  private var message: some View {
+    VStack(alignment: .leading, spacing: 3) {
+      SwiftUI.Text(title).font(.headline).foregroundStyle(Paper.ink)
+      SwiftUI.Text(consent).font(.footnote).foregroundStyle(Paper.muted)
+    }.fixedSize(horizontal: false, vertical: true)
+  }
+
+  private var action: some View {
+    Button(action: start) {
+      HStack(spacing: 6) {
+        Image(systemName: "mic.fill").font(.system(size: min(25, iconSize))).accessibilityHidden(true)
+        SwiftUI.Text(words("开始录音", "Start recording"))
+      }
+    }.buttonStyle(RecordControl(kind: .tinted))
+  }
+
+  var body: some View {
+    ViewThatFits(in: .horizontal) {
+      HStack(spacing: 0) {
+        message.fixedSize()
+        Spacer(minLength: MobileLayout.recordGap)
+        action.fixedSize()
+      }
+      VStack(alignment: .leading, spacing: 10) { message; action }
+    }
   }
 }
 
 private struct RecordControl: ButtonStyle {
-  let primary: Bool
+  enum Kind { case primary, tinted, secondary }
+  let kind: Kind
+  private var foreground: Color {
+    switch kind {
+    case .primary: Paper.onAccent
+    case .tinted: Paper.accent
+    case .secondary: Paper.ink
+    }
+  }
+  private var fill: Color {
+    switch kind {
+    case .primary: Paper.accent
+    case .tinted: Paper.playback
+    case .secondary: Paper.ink.opacity(0.065)
+    }
+  }
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @Environment(\.isEnabled) private var enabled
 
   func makeBody(configuration: Configuration) -> some View {
     configuration.label
       .recordControlSize()
-      .foregroundStyle(primary ? Paper.onAccent : Paper.ink)
+      .foregroundStyle(foreground)
       .background {
-        Capsule().fill(primary ? Paper.accent : Paper.ink.opacity(0.065))
+        Capsule().fill(fill)
           .scaleEffect(x: !reduceMotion && configuration.isPressed ? 0.97 : 1,
                        y: !reduceMotion && configuration.isPressed ? 0.92 : 1)
           .animation(configuration.isPressed || reduceMotion ? nil : PaperMotion.release, value: configuration.isPressed)
@@ -600,10 +658,10 @@ private struct FirstRecording: View {
           .fixedSize(horizontal: false, vertical: true)
       }
       Button { phone.setRecording(true) } label: {
-        Label(words("开始录音", "Start recording"), systemImage: "record.circle")
+        Label(words("开始录音", "Start recording"), systemImage: "mic.fill")
           .font(.headline).frame(maxWidth: 330, minHeight: 38)
       }
-      .buttonStyle(RecordControl(primary: true)).padding(.top, compact ? 0 : 14)
+      .buttonStyle(RecordControl(kind: .primary)).padding(.top, compact ? 0 : 14)
       SwiftUI.Text(words("开始录音前，请征得在场人员同意。", "Get everyone’s consent before recording."))
         .font(.footnote).foregroundStyle(Paper.text).fixedSize(horizontal: false, vertical: true)
     }
@@ -773,8 +831,7 @@ extension MicrophoneStatus {
   }
 }
 
-/// A single short fill acknowledges the first durable block. There is no
-/// perpetual pulse and the artwork never claims to measure the signal level.
+/// Only the first durable block gets the active waveform. It is not a level meter.
 struct RecordingSignal: View {
   let status: MicrophoneStatus
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -791,9 +848,10 @@ struct RecordingMark: View {
 
   private var symbol: String {
     switch status {
-    case .off, .denied: "mic.slash"
+    case .off: "mic"
+    case .denied: "mic.slash"
     case .starting, .saving: "ellipsis"
-    case .recording: "circle.fill"
+    case .recording: "waveform"
     case .listening: "speaker.wave.2.fill"
     case .speaker, .interrupted, .paused: "pause.fill"
     case .silent, .failed, .storage: "exclamationmark"
@@ -802,19 +860,12 @@ struct RecordingMark: View {
 
   var body: some View {
     let active = status == .recording
-    ZStack {
-      Image(decorative: "Signal").renderingMode(.template).resizable()
-        .foregroundStyle(Paper.muted.opacity(0.28))
-      Image(decorative: "Signal").renderingMode(.original).resizable()
-        .opacity(active ? 1 : 0)
-        .animation(active && !reduceMotion ? PaperMotion.quick : nil, value: active)
-      Image(systemName: statusSymbol ?? symbol)
-        .font(.system(size: active ? 11 : 13, weight: .semibold))
-        .contentTransition(.identity)
-        .foregroundStyle(active ? Paper.accent : status.needsAttention ? Paper.warning : Paper.muted)
-    }
-    .frame(width: 38, height: 38)
-    .frame(width: 44, height: 44)
-    .accessibilityHidden(true)
+    Image(systemName: statusSymbol ?? symbol)
+      .font(.system(size: 18, weight: .medium))
+      .contentTransition(.identity)
+      .foregroundStyle(active ? Paper.accent : status.needsAttention ? Paper.warning : Paper.muted)
+      .animation(active && !reduceMotion ? PaperMotion.quick : nil, value: active)
+      .frame(width: MobileLayout.statusMark, height: MobileLayout.statusMark)
+      .accessibilityHidden(true)
   }
 }

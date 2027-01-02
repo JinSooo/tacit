@@ -80,7 +80,15 @@ extension Conversation {
   }
 
   func matchingLines(in transcript: [SpokenLine], query: String) -> [SpokenLine] {
-    guard !query.isEmpty else { return [] }
+    var result: [SpokenLine] = []
+    forEachMatch(in: transcript, query: query) { result.append($0) }
+    return result
+  }
+
+  /// Search results need the first line and a count, while Find needs IDs.
+  /// Do both without allocating every matching SpokenLine along the way.
+  func forEachMatch(in published: [SpokenLine]? = nil, query: String, visit: (SpokenLine) -> Void) {
+    guard !query.isEmpty else { return }
     // A correction resolves the participant's current number, whereas an
     // original label keeps its own number. Cache only for this talk and query.
     enum Attribution: Hashable {
@@ -90,7 +98,7 @@ extension Conversation {
     }
     var matches: [Attribution: Bool] = [:]
     let options: String.CompareOptions = [.literal, .caseInsensitive]
-    return transcript.filter { line in
+    func contains(_ line: SpokenLine) -> Bool {
       if line.effectiveText?.range(of: query, options: options) != nil { return true }
       let speaker = effectiveSpeaker(for: line)
       let key: Attribution = line.isQuietReply && speaker == .other ? .unidentified :
@@ -100,12 +108,23 @@ extension Conversation {
       matches[key] = hit
       return hit
     }
+    // In a search across the library, filter in place instead of creating
+    // a new transcript array even for talks with no matching lines.
+    for line in published ?? lines {
+      guard published != nil || line.hasPublishedText(admitted: admitted) else { continue }
+      if contains(line) { visit(line) }
+    }
   }
 
   var transcriptParagraphs: [TranscriptParagraph] {
+    transcriptParagraphs(published: transcript)
+  }
+
+  func transcriptParagraphs(published: [SpokenLine]) -> [TranscriptParagraph] {
     // A retained answer can separate two turns even before it has words.
     // Never join across it or discard either neighbour as a filler.
-    let source = lines.filter { $0.hasPublishedText(admitted: admitted) || ($0.isQuietReply && $0.canPlay) }
+    let source = published.count == lines.count ? published :
+      lines.filter { $0.hasPublishedText(admitted: admitted) || ($0.isQuietReply && $0.canPlay) }
     // Each paragraph has one timestamp. A new local date needs its own
     // byline even when the same speaker continues across midnight.
     let calendar = Calendar.current
@@ -113,9 +132,10 @@ extension Conversation {
     func sameDay(_ a: SpokenLine, _ b: SpokenLine) -> Bool {
       !spansDays || calendar.isDate(a.start, inSameDayAs: b.start)
     }
+    let allPublished = source.count == published.count
     var paragraphs: [TranscriptParagraph] = []
     for (index, line) in source.enumerated() {
-      guard line.hasPublishedText(admitted: admitted) else { continue }
+      guard allPublished || line.hasPublishedText(admitted: admitted) else { continue }
       let text = readingText(for: line)
       guard !text.isEmpty else { continue }
       let speaker = effectiveSpeaker(for: line)
@@ -128,7 +148,7 @@ extension Conversation {
          effectiveSpeaker(for: source[index + 1]).isSameParticipant(as: speaker),
          TranscriptParagraph.isFiller(text) { continue }
       if let last = paragraphs.last, speaker != .other, last.speaker.isSameParticipant(as: speaker),
-         index > 0, source[index - 1].hasPublishedText(admitted: admitted),
+         index > 0, allPublished || source[index - 1].hasPublishedText(admitted: admitted),
          sameDay(last.lines[0], line), last.text.count + text.count <= 280 {
         paragraphs[paragraphs.count - 1].append(line, text: text)
       } else {
@@ -176,15 +196,24 @@ func searchPreview(_ value: String, matching query: String, leading: Int) -> Str
   return (start == value.startIndex ? "" : "…") + value[start..<end] + (end == value.endIndex ? "" : "…")
 }
 
+extension Conversation {
+  func firstHit(matching needle: String) -> SearchHit? {
+    var first: SpokenLine?
+    var count = 0
+    forEachMatch(query: needle) { line in
+      if count == 0 { first = line }
+      count += 1
+    }
+    guard let first else { return nil }
+    return SearchHit(id: id, line: first, count: count)
+  }
+}
+
 extension Daybook {
   func search(_ query: String) -> [SearchHit] {
     let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !needle.isEmpty else { return [] }
-    return talks.compactMap { talk in
-      let matches = talk.matchingLines(in: talk.transcript, query: needle)
-      guard let first = matches.first else { return nil }
-      return SearchHit(id: talk.id, line: first, count: matches.count)
-    }
+    return talks.compactMap { $0.firstHit(matching: needle) }
   }
 }
 

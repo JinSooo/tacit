@@ -1,0 +1,7 @@
+{
+  "id": "top.jinso.tacit.reader",
+  "name": "Tacit",
+  "entry": "App.tsx",
+  "locales": ["zh-CN", "zh-TW", "en-US", "en-GB"],
+  "capabilities": { "host": ["reader"] }
+}

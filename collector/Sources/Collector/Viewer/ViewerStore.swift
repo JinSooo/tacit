@@ -220,7 +220,7 @@ enum Page: Hashable {
 }
 
 enum ViewerEntry {
-  case timeline, settings, pending
+  case timeline, settings, pending, backend
   case timelineDay(Date)
   case link(TacitLink)
   case record(String, Date)
@@ -268,6 +268,8 @@ struct HistoryRecordFocus: Equatable {
   /// 本机补写、修正记录时用的设备名（与采集端一致）。
   let device: String
   weak var controls: CaptureControlling?
+  @ObservationIgnored weak var nativeReader: MacReader?
+  @ObservationIgnored var nativePlace: MacReader.Place?
 
   var focusDeviceList = false
   var awaitingHistoryChoice = false
@@ -490,6 +492,11 @@ struct HistoryRecordFocus: Equatable {
   @ObservationIgnored private(set) var presentedFirstAgentRead: AuditRead?
   var recordsTotal: Int?
   /// 本机自动备份开没开；nil 是还没读到。设置和时间线提醒共用。
+  enum SystemSheet: String, Identifiable {
+    case verifyHistory, cloudBackup, verifyBackup, restoreBackup
+    var id: String { rawValue }
+  }
+  var systemSheet: SystemSheet?
   var autoBackup: AutoBackupState?
   /// 刚开了自动备份、这次还没复制密钥备份时，备份页提示下一步。
   var backupKeyHint = false
@@ -510,6 +517,8 @@ struct HistoryRecordFocus: Equatable {
   var revision = 0 {
     didSet {
       guard revision != oldValue else { return }
+      nativePlace = nil
+      nativeReader?.withdraw()
       firstAgentRead = nil
       let own = !suppressRevisionCallback
       PageReloads.note(own ? .ownEdit : externalClearReason)
@@ -524,6 +533,7 @@ struct HistoryRecordFocus: Equatable {
   /// 外部撤下正文的原因，只给诊断计数用。
   @ObservationIgnored private var externalClearReason: PageReloadStats.Reason = .syncRemoved
   @ObservationIgnored var onRevision: (() -> Void)?
+  @ObservationIgnored var invalidatePanel: (() -> Void)?
   @ObservationIgnored var onDeviceSettingsUpdate: ((DeviceSettings?, String?) -> Void)?
 
   let loginStartup: LoginStartup?
@@ -631,6 +641,8 @@ struct HistoryRecordFocus: Equatable {
   }
 
   func resetForBindingChange() {
+    nativePlace = nil
+    systemSheet = nil
     mediaImport = nil
     sessionImport = nil
     segmentCutFlow?.close()
@@ -677,6 +689,8 @@ struct HistoryRecordFocus: Equatable {
   }
 
   func clearViewerCacheState() {
+    nativePlace = nil
+    systemSheet = nil
     mediaImport = nil
     sessionImport = nil
     sharedRequest += 1
@@ -916,6 +930,7 @@ struct HistoryRecordFocus: Equatable {
     showSearch("")
     reading = ReadingSession()
     reading.state { TimelineSearchReading() }.filter.source = source
+    nativeReader?.navigate(["page": "search", "source": source])
   }
 
   /// 弹出删除最近的记录的确认框；这台设备管不了当前后台时什么也不做。

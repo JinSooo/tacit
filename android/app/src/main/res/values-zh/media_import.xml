@@ -1,4 +1,5 @@
 <resources>
+    <string name="media_attach_link">关联资料</string>
     <string name="media_attach">关联图片、录音或视频</string>
     <string name="media_private_link">查看私密资料</string>
     <string name="media_import">导入图片、音频或视频</string>

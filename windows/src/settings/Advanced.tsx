@@ -1,3 +1,4 @@
+import { onMac } from "../bridge";
 import { api } from "../api";
 import { DiagnosticsPreview } from "../report/DiagnosticsPreview";
 import { OperationReport } from "../report/OperationReport";
@@ -32,13 +33,13 @@ export function Advanced() {
         >
           <Button
             disabled={folder.busy()}
-            label={t("在资源管理器中显示", "Show in File Explorer")}
+            label={onMac() ? t("在访达中显示", "Show in Finder") : t("在资源管理器中显示", "Show in File Explorer")}
             onPress={() => void folder.run(api.openDataFolder)}
           />
         </Setting>
         <Failure error={folder.error()} />
       </Group>
-      <Group rows title={t("服务与诊断", "Services and diagnostics")}>
+      <Group rows separated title={t("服务与诊断", "Services and diagnostics")}>
         <Link icon="cpu" title={w.background} to={{ page: "backend" }} detail={problem()} attention={!!problem()} />
         <Link icon="list-bullets" title={w.runLog} to={{ page: "runLog" }} />
         <Setting icon="pulse" title={r.diagnostics} detail={r.diagnosticsNote}>

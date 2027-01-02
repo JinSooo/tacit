@@ -154,6 +154,19 @@ function SpaceRow(p: { kind: LocalSpaceKind }) {
   const state = running.get(p.kind) ?? cleanupState();
   const { busy, failure, result } = state;
   const asking = signal<LocalSpace>();
+  const checked = signal<LocalSpace>();
+  async function check() {
+    if (busy() || !audio) return;
+    busy.set(true);
+    failure.set("");
+    try {
+      checked.set(await api.localSpace(p.kind, false, undefined, true));
+    } catch {
+      failure.set(t("暂时无法核对可清理的文件。", "Can't check which files can be removed right now."));
+    } finally {
+      busy.set(false);
+    }
+  }
   // Disable the reader to retire its pending reply and old file selection.
   // Native cleanup already checked the remaining files. Use that result once
   // and resume normal polling without an immediate second scan.
@@ -167,9 +180,9 @@ function SpaceRow(p: { kind: LocalSpaceKind }) {
       }
       return api.localSpace(p.kind);
     },
-    { enabled: () => !busy() && !asking(), interval: 15_000 },
+    { enabled: () => !busy() && !asking() && !checked(), interval: 15_000 },
   );
-  const preview = () => asking() ?? data.value();
+  const preview = () => asking() ?? checked() ?? data.value();
   const blocked = () => busy() || !!asking() || !preview()?.bytes || (audio && !preview()?.selection);
   const changedText = t(
     "可清理的录音有变化，请重新核对。",
@@ -193,6 +206,7 @@ function SpaceRow(p: { kind: LocalSpaceKind }) {
             : t("清理没有完成，请重新核对后再试。", "Cleanup couldn't finish. Check again before retrying."),
       );
     } finally {
+      checked.set(undefined);
       running.delete(p.kind);
       // Clearing the viewer cache already invalidates every reader.
       batch(() => {
@@ -271,13 +285,16 @@ function SpaceRow(p: { kind: LocalSpaceKind }) {
         }
       >
         <Hint>
-          {data.error()
+          {data.error() && !checked()
             ? t("暂时无法核对可清理的文件。", "Can't check which files can be removed right now.")
             : preview()
               ? size(preview()!.bytes)
               : t("正在计算…", "Calculating…")}
         </Hint>
-        {data.error() ? (
+        {audio && preview()?.needsCheck ? (
+          <Button label={t("核对已保存的转写", "Check saved transcripts")} disabled={busy()} onPress={() => void check()} />
+        ) : null}
+        {data.error() && !checked() ? (
           <Button label={t("重试", "Retry")} onPress={data.reload} />
         ) : (
           <Button

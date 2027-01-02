@@ -10,5 +10,16 @@ ACTION="$1"; shift
 # 系统据此让 SwiftUI / AppKit 按 macOS 14 的兼容行为运行（例如工具栏按钮里的图标偏上，2026-11-10）。
 # 显式把 -isysroot 传给链接用的 clang。设 SDKROOT 不管用：链接步骤拿不到这个环境变量。
 SDK="$(xcrun --sdk macosx --show-sdk-path)"
+case "$ACTION" in
+  build|test|run)
+    profile=debug
+    for arg in "$@"; do
+      case "$arg" in
+        --show-bin-path|--skip-build|ra-audio-worker|AudioShadow|SegmentCutPowerLoss) profile=skip; break ;;
+        release|--configuration=release) profile=release ;;
+      esac
+    done
+    if [ "$profile" != skip ]; then sh NSH/build.sh "$profile"; fi ;;
+esac
 exec swift "$ACTION" --disable-sandbox -debug-info-format none --scratch-path "$PWD/.build" --cache-path "$PWD/.cache" --config-path "$PWD/.cache/config" --security-path "$PWD/.cache/security" \
   -Xswiftc -Xclang-linker -Xswiftc -isysroot -Xswiftc -Xclang-linker -Xswiftc "$SDK" "$@"

@@ -7,6 +7,7 @@ if [[ $# -gt 1 || ( $# -eq 1 && "$1" != "--app-only" ) ]]; then
   exit 2
 fi
 mkdir -p .build
+(cd .. && bun scripts/mobile-ui.ts ios ios/.build/nsh)
 temp=$(mktemp -d .build/prepare.XXXXXXXX)
 trap 'rm -rf "$temp"' EXIT
 

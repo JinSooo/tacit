@@ -92,6 +92,17 @@
     AC1D0000000000000001D4E8 /* DesktopHistory.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "../collector/Sources/CollectorCore/DesktopHistory.swift"; sourceTree = "<group>"; };
     AC1D0000000000000001D4E9 /* DesktopHistory.swift */ = {isa = PBXBuildFile; fileRef = AC1D0000000000000001D4E8; };
     AC1D00000000000000000006 = {isa = PBXGroup; name = "Shared Swift"; children = (AC1D000000000000000000C8, AC1D000000000000000000C9, AC1D000000000000000000CA, AC1D000000000000000000CB, AC1D000000000000000000CC, AC1D000000000000000000CD, AC1D000000000000000000CE, A73F00000000000000000001, AC1D000000000000000000CF, AC1D000000000000000000D0, AC1D000000000000000000D2, AC1D000000000000000000D1, AC1D00000000000000004BF8, AC1D00000000000000014C88, AC1D000000000000000171D8, AC1D00000000000000007E30, AC1D0000000000000001D4E8); sourceTree = "<group>"; };
+    C10E00000000000000000003 /* Mobile reader */ = {
+      isa = PBXShellScriptBuildPhase;
+      buildActionMask = 2147483647;
+      alwaysOutOfDate = 1;
+      files = ();
+      name = "Build mobile reader";
+      outputPaths = ("$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/nsh/bundle.nshc", "$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/nsh/app.json", "$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/nsh/capabilities.json", "$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/nsh/notices.txt");
+      runOnlyForDeploymentPostprocessing = 0;
+      shellPath = /bin/sh;
+      shellScript = "set -eu\ncd \"$SRCROOT/..\"\nexport PATH=\"$PATH:$HOME/.bun/bin:/opt/homebrew/bin:/usr/local/bin\"\nbun scripts/mobile-ui.ts build \"$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/nsh\"\n";
+    };
     AC1D000000000000000000DC /* sherpa-onnx.xcframework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; path = ".build/sherpa-onnx.xcframework"; sourceTree = "<group>"; };
     AC1D00000000000000000140 /* sherpa-onnx.xcframework */ = {isa = PBXBuildFile; fileRef = AC1D000000000000000000DC; };
     AC1D000000000000000000DD /* onnxruntime.xcframework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; path = ".build/onnxruntime.xcframework"; sourceTree = "<group>"; };
@@ -118,7 +129,9 @@
     AC1D00000000000000006B84 /* phone-sync-version.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = "../schema/fixtures/phone-sync-version.json"; sourceTree = "<group>"; };
     AC1D00000000000000006B85 /* phone-sync-version.json */ = {isa = PBXBuildFile; fileRef = AC1D00000000000000006B84; };
     AC1D000000000000000143A8 /* device-local-audio.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = "../schema/fixtures/device-local-audio.json"; sourceTree = "<group>"; };
+    AC1D0000000000000001A700 /* mobile-ruler.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = "../schema/fixtures/mobile-ruler.json"; sourceTree = "<group>"; };
     AC1D000000000000000143A9 /* device-local-audio.json */ = {isa = PBXBuildFile; fileRef = AC1D000000000000000143A8; };
+    AC1D0000000000000001A701 /* mobile-ruler.json */ = {isa = PBXBuildFile; fileRef = AC1D0000000000000001A700; };
     AC1D0000000000000000924E /* conversation-line-correction.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = "../schema/fixtures/conversation-line-correction.json"; sourceTree = "<group>"; };
     AC1D0000000000000000924F /* conversation-line-correction.json */ = {isa = PBXBuildFile; fileRef = AC1D0000000000000000924E; };
     AC1D00000000000000004D8A /* conversation-participant-alias.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = "../schema/fixtures/conversation-participant-alias.json"; sourceTree = "<group>"; };
@@ -133,9 +146,9 @@
     AC1D00000000000000002907 /* conversation-share.json */ = {isa = PBXBuildFile; fileRef = AC1D00000000000000002906; };
     AC1D000000000000000029A6 /* conversation-summary-preview.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = "../schema/fixtures/conversation-summary-preview.json"; sourceTree = "<group>"; };
     AC1D000000000000000029A7 /* conversation-summary-preview.json */ = {isa = PBXBuildFile; fileRef = AC1D000000000000000029A6; };
-    AC1D00000000000000000008 = {isa = PBXGroup; name = "Fixtures"; children = (AC1D000000000000000000E6, AC1D000000000000000000E7, AC1D000000000000000000E8, AC1D000000000000000000E9, AC1D000000000000000000EA, AC1D000000000000000000EB, AC1D000000000000000002B1, AC1D0000000000000000F4FA, AC1D00000000000000006B84, AC1D000000000000000143A8, AC1D0000000000000000924E, AC1D00000000000000004D8A, AC1D000000000000000157AC, AC1D00000000000000007C78, AC1D0000000000000000AC0A, AC1D00000000000000002906, AC1D000000000000000029A6); sourceTree = "<group>"; };
+    AC1D00000000000000000008 = {isa = PBXGroup; name = "Fixtures"; children = (AC1D000000000000000000E6, AC1D000000000000000000E7, AC1D000000000000000000E8, AC1D000000000000000000E9, AC1D000000000000000000EA, AC1D000000000000000000EB, AC1D000000000000000002B1, AC1D0000000000000000F4FA, AC1D00000000000000006B84, AC1D000000000000000143A8, AC1D0000000000000001A700, AC1D0000000000000000924E, AC1D00000000000000004D8A, AC1D000000000000000157AC, AC1D00000000000000007C78, AC1D0000000000000000AC0A, AC1D00000000000000002906, AC1D000000000000000029A6); sourceTree = "<group>"; };
     AC1D0000000000000000000C = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Tacit.app; sourceTree = BUILT_PRODUCTS_DIR; };
-    AC1D0000000000000000000A /* Tacit */ = {isa = PBXNativeTarget; buildConfigurationList = AC1D00000000000000000033; buildPhases = (AC1D00000000000000000014, AC1D00000000000000000015, AC1D00000000000000000016, A7110000000000000000000B, E7130000000000000000000C); buildRules = (); dependencies = (E7130000000000000000000A, A7110000000000000000000D); fileSystemSynchronizedGroups = (AC1D00000000000000000004, A71100000000000000000004); name = Tacit; productName = Tacit; productReference = AC1D0000000000000000000C; productType = "com.apple.product-type.application"; };
+    AC1D0000000000000000000A /* Tacit */ = {isa = PBXNativeTarget; buildConfigurationList = AC1D00000000000000000033; buildPhases = (AC1D00000000000000000014, AC1D00000000000000000015, AC1D00000000000000000016, C10E00000000000000000003, A7110000000000000000000B, E7130000000000000000000C); buildRules = (); dependencies = (E7130000000000000000000A, A7110000000000000000000D); fileSystemSynchronizedGroups = (AC1D00000000000000000004, A71100000000000000000004); name = Tacit; productName = Tacit; productReference = AC1D0000000000000000000C; productType = "com.apple.product-type.application"; };
     AC1D00000000000000000014 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (AC1D0000000000000000012C, AC1D0000000000000000012D, AC1D0000000000000000012E, AC1D0000000000000000012F, AC1D00000000000000000130, AC1D00000000000000000131, AC1D00000000000000000132, A73F00000000000000000002, AC1D00000000000000000133, AC1D00000000000000000134, AC1D00000000000000000136, AC1D00000000000000000135, AC1D00000000000000004BF9, AC1D00000000000000014C89, AC1D000000000000000171D9, AC1D00000000000000007E31, AC1D0000000000000001D4E9); runOnlyForDeploymentPostprocessing = 0; };
     AC1D00000000000000000015 = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (AC1D00000000000000000140, AC1D00000000000000000141); runOnlyForDeploymentPostprocessing = 0; };
     AC1D00000000000000000016 = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
@@ -143,7 +156,7 @@
     AC1D0000000000000000000B /* TacitTests */ = {isa = PBXNativeTarget; buildConfigurationList = AC1D00000000000000000034; buildPhases = (AC1D00000000000000000017, AC1D00000000000000000018, AC1D00000000000000000019); buildRules = (); dependencies = (AC1D0000000000000000000F); fileSystemSynchronizedGroups = (AC1D00000000000000000005, A71100000000000000000003); name = TacitTests; productName = TacitTests; productReference = AC1D0000000000000000000D; productType = "com.apple.product-type.bundle.unit-test"; };
     AC1D00000000000000000017 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
     AC1D00000000000000000018 = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
-    AC1D00000000000000000019 = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (AC1D00000000000000000142, AC1D0000000000000000014A, AC1D0000000000000000014B, AC1D0000000000000000014C, AC1D0000000000000000014D, AC1D0000000000000000014E, AC1D0000000000000000014F, AC1D000000000000000002B2, AC1D0000000000000000F4FB, AC1D00000000000000006B85, AC1D000000000000000143A9, AC1D0000000000000000924F, AC1D00000000000000004D8B, AC1D000000000000000157AD, AC1D00000000000000007C79, AC1D0000000000000000AC0B, AC1D00000000000000002907, AC1D000000000000000029A7); runOnlyForDeploymentPostprocessing = 0; };
+    AC1D00000000000000000019 = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (AC1D00000000000000000142, AC1D0000000000000000014A, AC1D0000000000000000014B, AC1D0000000000000000014C, AC1D0000000000000000014D, AC1D0000000000000000014E, AC1D0000000000000000014F, AC1D000000000000000002B2, AC1D0000000000000000F4FB, AC1D00000000000000006B85, AC1D000000000000000143A9, AC1D0000000000000001A701, AC1D0000000000000000924F, AC1D00000000000000004D8B, AC1D000000000000000157AD, AC1D00000000000000007C79, AC1D0000000000000000AC0B, AC1D00000000000000002907, AC1D000000000000000029A7); runOnlyForDeploymentPostprocessing = 0; };
     AC1D0000000000000000000E = {isa = PBXContainerItemProxy; containerPortal = AC1D00000000000000000001; proxyType = 1; remoteGlobalIDString = AC1D0000000000000000000A; remoteInfo = Tacit; };
     AC1D0000000000000000000F = {isa = PBXTargetDependency; target = AC1D0000000000000000000A; targetProxy = AC1D0000000000000000000E; };
     AC1D00000000000000000032 = {isa = XCConfigurationList; buildConfigurations = (AC1D0000000000000000003C, AC1D0000000000000000003D); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
@@ -152,6 +165,10 @@
         SDKROOT = iphoneos;
         SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
         IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+        TACIT_OTHER_ARCH_arm64 = x86_64;
+        TACIT_OTHER_ARCH_x86_64 = arm64;
+        "EXCLUDED_ARCHS[sdk=iphonesimulator*]" = "$(TACIT_OTHER_ARCH_$(NATIVE_ARCH_ACTUAL))";
+        "SWIFT_INCLUDE_PATHS[sdk=iphone*]" = "$(inherited) \"$(SRCROOT)/.build/nsh/$(PLATFORM_NAME)\"";
         TARGETED_DEVICE_FAMILY = 1;
         SUPPORTS_MACCATALYST = NO;
         CODE_SIGN_STYLE = Automatic;
@@ -166,6 +183,10 @@
         SDKROOT = iphoneos;
         SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
         IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+        TACIT_OTHER_ARCH_arm64 = x86_64;
+        TACIT_OTHER_ARCH_x86_64 = arm64;
+        "EXCLUDED_ARCHS[sdk=iphonesimulator*]" = "$(TACIT_OTHER_ARCH_$(NATIVE_ARCH_ACTUAL))";
+        "SWIFT_INCLUDE_PATHS[sdk=iphone*]" = "$(inherited) \"$(SRCROOT)/.build/nsh/$(PLATFORM_NAME)\"";
         TARGETED_DEVICE_FAMILY = 1;
         SUPPORTS_MACCATALYST = NO;
         CODE_SIGN_STYLE = Automatic;
@@ -185,7 +206,8 @@
         PRODUCT_NAME = Tacit;
         ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
         LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
-        OTHER_LDFLAGS = "$(inherited) -lc++ -framework Accelerate -framework CoreML";
+        LIBRARY_SEARCH_PATHS = "$(inherited) \"$(SRCROOT)/.build/nsh/$(PLATFORM_NAME)\"";
+        OTHER_LDFLAGS = "$(inherited) -lNativeShell -lc++ -framework Accelerate -framework CoreML";
         MARKETING_VERSION = 0.3.0;
         CURRENT_PROJECT_VERSION = 11;
       }; name = Debug; };
@@ -198,7 +220,8 @@
         PRODUCT_NAME = Tacit;
         ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
         LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
-        OTHER_LDFLAGS = "$(inherited) -lc++ -framework Accelerate -framework CoreML";
+        LIBRARY_SEARCH_PATHS = "$(inherited) \"$(SRCROOT)/.build/nsh/$(PLATFORM_NAME)\"";
+        OTHER_LDFLAGS = "$(inherited) -lNativeShell -lc++ -framework Accelerate -framework CoreML";
         MARKETING_VERSION = 0.3.0;
         CURRENT_PROJECT_VERSION = 11;
       }; name = Release; };

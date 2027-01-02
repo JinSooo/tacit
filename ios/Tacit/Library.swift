@@ -1,6 +1,19 @@
 import Foundation
 import Synchronization
 
+extension Array where Element == Conversation {
+  // Keep only the IDs needed to suppress duplicate synced rows.
+  func publishedRecordIDs() -> Set<String> {
+    var ids = Set<String>()
+    for talk in self {
+      for line in talk.lines where line.hasPublishedText(admitted: talk.admitted) {
+        ids.insert(line.recordID)
+      }
+    }
+    return ids
+  }
+}
+
 extension Conversation {
   // Erasure and retention can discard voice vectors while retaining earlier
   // lines. Reusing one of those labels would retroactively match old speech
@@ -94,11 +107,8 @@ actor Library {
     self.installer = installer
     self.makeEngine = makeEngine
     self.speechRetryInterval = speechRetryInterval
-    let stored = try vault.keys("talk/").map {
-      var talk = try vault.require(Conversation.self, $0)
-      talk.preserveLegacyPhoneText()
-      return talk
-    }
+    var stored = try vault.readOrdered(Conversation.self, keys: vault.keys("talk/"))
+    for i in stored.indices { stored[i].preserveLegacyPhoneText() }
     talks = WatchImport.reopen(vault, talks: stored, inbox: watchInbox)
     media = try MediaOriginal.reopen(vault)
     owner = try vault.load([Float].self, "owner")
@@ -184,9 +194,12 @@ actor Library {
     let visible = try unlockedTalks()
     let view = try PhoneBinding.load(vault)?.role == "view"
     let shared = view ? (try? ComputerTimeline.availableDates(vault: vault)) ?? [] : []
-    let local = view ? try Set(talks.flatMap { $0.transcript.map(\.recordID) }).union(weChatRecordIDs()) : []
+    var local = view ? talks.publishedRecordIDs() : []
+    if view { local.formUnion(try weChatRecordIDs()) }
+    var displayed = visible.map { $0.renderable() }
+    displayed.sort { $0.start > $1.start }
     return Daybook(computerDays: shared, localRecordIDs: local, media: media, weChatDays: try weChatDates(),
-                   weChatRevision: weChatRevision, revision: revision, talks: visible.map { $0.renderable() }.sorted { $0.start > $1.start },
+                   weChatRevision: weChatRevision, revision: revision, talks: displayed,
                    gaps: gaps, watchGaps: try WatchRecording.gaps(in: visible, vault: vault),
                    candidate: candidate(in: visible), confirmed: owner != nil, days: days,
                    queuedStarts: queuedStarts, delayedSpeech: Set(cloudSpeechRetry.keys))

@@ -24,7 +24,7 @@ paths:
 ## 桌面体验与运行环境
 
 - Windows 查看窗口以当前 Mac 客户端为设计基准。侧栏、设置、时间线及原文、搜索和项目页的内容层次与操作一致；改动后用同一组虚构记录在 Mac 和 Windows 真机对照。托盘行为、系统权限等已确认的平台差异沿用各端规则。（2026-11-30 用户确认）
-- 2026-12-31 用户确认先把 Windows 全部界面迁到 NSH，范围包括主窗口、托盘面板和弹窗。保留 Windows 自己的 Rust 与 Tauri 2 外壳、系统接口、录音推理、随包 Bun 后台和插件。窗口关闭时释放对应的 NSH 视图，保留托盘和后台。其他端继续沿用各自的界面技术。Windows 上 Bun 须 ≥ 1.4.5（1.3.14 打开加密库会崩溃）。
+- 2026-12-31 用户确认先把 Windows 全部界面迁到 NSH，范围包括主窗口、托盘面板和弹窗。保留 Windows 自己的 Rust 与 Tauri 2 外壳、系统接口、录音推理、随包 Bun 后台和插件。窗口关闭时释放对应的 NSH 视图，保留托盘和后台。2027-01-01 用户确认 Windows 适配原 Mac 设计，改 NSH 共享组件时一并核对 Mac，见 [多端共同规则](cross-platform.md)。Windows 上 Bun 须 ≥ 1.4.5（1.3.14 打开加密库会崩溃）。
 - 后台在 Windows 上按本机模式运行（模式值沿用 `mac`，指“本机模式”，不改已发客户端读到的字段），由 Tacit.exe 托管起停，登录启动用当前用户的启动项，不装 Windows 服务。Windows 数据目录为 `%LOCALAPPDATA%\tacit-data`（2026-12-01 用户确认，与默认程序目录 `%LOCALAPPDATA%\Tacit` 分开）；首次启动在新数据目录尚不存在时自动迁移旧目录 `%LOCALAPPDATA%\record-anything`；根密钥用 DPAPI（当前用户）加密后放在数据目录，其余密钥照服务端存进 `secrets.enc`。
 - 设备号为 `win-<8 位 base32>`。屏幕、浏览器、录音和微信来源分别用 `windows.screen`、`windows.browser`、`windows.audio` 和 `windows.wechat`。同机采集走本机接口（`/v1/ingest`、`run-plugin --hub`），连接其他电脑时走设备协议。
 

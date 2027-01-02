@@ -82,6 +82,12 @@ test("a CommonJS entry cannot load test fixtures or transitively load server cod
   }
 });
 
+test("shared reader imports do not depend on a local NSH build cache", () => {
+  const generated = [...graph].flatMap(([source, dependencies]) =>
+    source.startsWith("packages/tacit-ui/") ? dependencies.filter(file => file.includes("/.nsh/")) : []);
+  expect(generated).toEqual([]);
+});
+
 test("runtime imports form an acyclic graph", () => {
   const checked = new Set<string>();
   const path: string[] = [];

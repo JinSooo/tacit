@@ -1,4 +1,4 @@
-<!-- source: docs/installation.md @ e32e711456df323de88c0945eae94af239155d76 -->
+<!-- source: docs/installation.md @ 48cf7f1d2dc2fdf8f724b6f5b92d8939a84bea97 -->
 
 [English](../installation.md) | 简体中文
 
@@ -13,6 +13,7 @@
 | 位置 | 内容 |
 | --- | --- |
 | `Contents/MacOS/Tacit` | 菜单栏应用（采集端） |
+| `Contents/Frameworks/libtacit_mac_ui.dylib` | 桌面界面的 NSH 引擎及内嵌字节码。界面关闭后后台仍独立运行。 |
 | `Contents/MacOS/ra-audio-worker` | 本机转写进程 |
 | `Contents/Helpers/Tacit` | 后台运行时（Bun），来源须为 Bun 官方签名版本，拷入后改名并用本应用证书重签，沿用原有权限；系统“后台运行”提示因此显示 Tacit |
 | `Contents/PlugIns/TacitWidget.appex` | 中号和大号桌面小组件，与主应用使用同一张证书签名 |
@@ -44,6 +45,8 @@ Mac 卸载默认保留本机数据和钥匙串密钥。从 Mac 0.36.1 起，只�
 第一次开启录音时，应用调用 `cli.ts audio-models` 把约 280 MB 的语音模型基础包下载到数据目录的 `models/`，逐个校验 sha256 后再放进去（`hub/src/audio-models.ts`）。每个文件都有三个内容完全相同的来源：ModelScope（国内直连快）、项目自己的 GitHub Release 副本（`models-v1`），以及 `sherpa-onnx` 的 GitHub Release（VAD、声纹）或 Hugging Face（SenseVoice）。下载前先向每个来源取一小段测速，从最快的下载，失败或校验不符再换下一个；都不行时最后才从 GitHub 下载约 1GB 的整包取出。下载失败的，录音状态里会显示原因，60 秒后随下一次启动录音重试。
 
 ## 从源码安装
+
+从源码构建需要 Xcode 命令行工具、Bun 和 Rust。用 `cd collector && ./swift.sh build` 编译，首次构建会安装界面依赖并按锁定版本准备 NSH 工具链。测试使用 `./swift.sh test`。下载安装包的用户无需安装开发工具。
 
 `./install.sh` 准备推理库（`scripts/fetch-audio-lib.sh`）、构建网页、构建并签名应用、装进“应用程序”，然后运行同一个 `setup`，并额外启动菜单栏应用。升级前会校验签名并在数据目录的 `install-rollback` 暂存原应用包、启动项和采集端配置。
 

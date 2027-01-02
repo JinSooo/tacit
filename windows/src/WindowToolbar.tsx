@@ -1,7 +1,8 @@
+import { sidebarStyle } from "../../packages/tacit-ui/components/Chrome";
 import { computed, View } from "nsh";
 import { palette as c } from "./appearance";
 import type { Project } from "./backendTypes";
-import { invoke } from "./bridge";
+import { invoke, onMac } from "./bridge";
 import { captureMenu, captureNotice, changePause } from "./CaptureFooter";
 import {
   back,
@@ -20,7 +21,7 @@ import type { PageTools } from "./ui/pageTools";
 import { titleHeight, captionWidth, sidebarWidth } from "./ui/layout";
 import { panels, panelTitle } from "./settings/pages";
 import { projectsByRecency } from "./Sidebar";
-import { Button, Label, More, popup, Row, ServiceIcon, Tool, type Items } from "./ui/Controls";
+import { Button, Label, More, popup, Row, ServiceIcon, Tool, ToolbarGroup, type Items } from "./ui/Controls";
 import { atMinimum, atMaximum, changeReadingSize } from "./ui/readingSize";
 import { words } from "./words";
 
@@ -62,92 +63,113 @@ export function WindowToolbar(p: {
   return (
     <View
       testID="toolbar"
-      style={{ height: titleHeight, flexDirection: "row", alignItems: "center", paddingRight: captionWidth + 12 }}
+      style={{
+        height: titleHeight(),
+        flexDirection: "row",
+        alignItems: "center",
+        paddingLeft: onMac() && collapsed() ? 88 : 0,
+        backgroundColor: collapsed() ? c().bg : "transparent",
+      }}
     >
       {!collapsed() ? (
         <View
           style={{
-            height: titleHeight,
+            height: titleHeight(),
             width: sidebarWidth(),
-            flexDirection: "row",
-            alignItems: "center",
-            gap: 8,
-            paddingLeft: 22,
-            backgroundColor: c().sidebar,
+            justifyContent: "center",
+            ...sidebarStyle(),
           }}
           onPanStart={() => void invoke("drag_reader").catch(() => {})}
         >
-          <ServiceIcon id="tacit" size={20} />
-          <Label size={18} bold>
-            Tacit
-          </Label>
+          {!onMac() ? (
+            <Row gap={8} style={{ paddingLeft: 24 }}>
+              <ServiceIcon id="tacit" size={18} />
+              <Label size={13} bold>Tacit</Label>
+            </Row>
+          ) : null}
         </View>
       ) : null}
-      <Row gap={6} style={{ paddingLeft: 8 }}>
-        <Tool
-          id="sidebar-toggle"
-          icon="sidebar-simple"
-          label={collapsed() ? common.showSidebar : common.hideSidebar}
-          tip={(collapsed() ? common.showSidebar : common.hideSidebar) + " (Ctrl+Shift+S)"}
-          onPress={toggleSidebar}
-          onMenu={() => {
-            if (!settingsRoute()) popup(zoom());
+      <View
+        style={{
+          flex: 1,
+          height: titleHeight(),
+          flexDirection: "row",
+          alignItems: "center",
+          paddingLeft: 8,
+          paddingRight: onMac() ? 8 : captionWidth + 8,
+          backgroundColor: c().bg,
+        }}
+      >
+        <ToolbarGroup id="navigation-group">
+          <Tool
+            id="sidebar-toggle"
+            icon="sidebar-simple"
+            label={collapsed() ? common.showSidebar : common.hideSidebar}
+            tip={(collapsed() ? common.showSidebar : common.hideSidebar) + (onMac() ? " (⌃⌘S)" : " (Ctrl+Shift+S)")}
+            onPress={toggleSidebar}
+            onMenu={() => {
+              if (!settingsRoute()) popup(zoom());
+            }}
+          />
+          {collapsed() && (!onMac() || settingsRoute()) ? (
+            <More
+              id="toolbar-menu"
+              icon="list"
+              items={menu}
+              label={settingsRoute() ? common.settings : common.timeline}
+            />
+          ) : null}
+          {canBack() && (!p.title || settingsRoute()?.sub || collapsed()) ? (
+            <Tool icon="caret-left" id="back" label={common.back} onPress={back} />
+          ) : null}
+          {p.tools?.leading?.()}
+        </ToolbarGroup>
+        {p.title ? (
+          <View style={{ marginLeft: 12, flexShrink: 1 }}>
+            <Label bold size={14} lines={1}>
+              {p.title}
+            </Label>
+          </View>
+        ) : null}
+        {collapsed() && (!settingsRoute() || status()?.pauseSaveWarning) && warning() ? (
+          <Button
+            id="toolbar-status"
+            icon={warning()?.attention ? "warning" : "pause-circle"}
+            label={warning()!.text}
+            kind="quiet"
+            disabled={pause.busy()}
+            onPress={(event) => popup(captureMenu(pause.run, target), event)}
+          />
+        ) : null}
+        <View
+          style={{ flex: 1, minWidth: 16, height: titleHeight() }}
+          onPanStart={() => void invoke("drag_reader").catch(() => {})}
+          onContextMenu={(event) => {
+            if (!settingsRoute()) popup(zoom(), event);
+          }}
+          onPress={(event) => {
+            if (event.clickCount === 2) void invoke("maximize_reader").catch(() => {});
           }}
         />
-        {collapsed() ? (
-          <More
-            id="toolbar-menu"
-            icon="list"
-            items={menu}
-            label={settingsRoute() ? common.settings : common.timeline}
-          />
-        ) : null}
-        {canBack() && (!p.title || settingsRoute()?.sub || collapsed()) ? (
-          <Tool icon="caret-left" id="back" label={common.back} onPress={back} />
-        ) : null}
-        {p.title ? (
-          <Label bold size={14} lines={1}>
-            {p.title}
-          </Label>
-        ) : null}
-        {p.tools?.leading?.()}
-      </Row>
-      {collapsed() && (!settingsRoute() || status()?.pauseSaveWarning) && warning() ? (
-        <Button
-          id="toolbar-status"
-          icon={warning()?.attention ? "warning" : "pause-circle"}
-          label={warning()!.text}
-          kind="quiet"
-          disabled={pause.busy()}
-          onPress={(event) => popup(captureMenu(pause.run, target), event)}
-        />
-      ) : null}
-      <View
-        style={{ flex: 1, minWidth: 24, height: titleHeight }}
-        onPanStart={() => void invoke("drag_reader").catch(() => {})}
-        onContextMenu={(event) => {
-          if (!settingsRoute()) popup(zoom(), event);
-        }}
-        onPress={(event) => {
-          if (event.clickCount === 2) void invoke("maximize_reader").catch(() => {});
-        }}
-      />
-      {p.tools?.trailing?.()}
-      {collapsed() && !settingsRoute() ? (
-        <Row gap={3}>
-          <Tool
-            id="toolbar-search"
-            icon="magnifying-glass"
-            label={common.search}
-            tip={common.search + " (Ctrl+F)"}
-            onPress={p.find}
-          />
-          {p.projects.length ? (
-            <More id="toolbar-projects" icon="folder" label={common.projects} items={projectMenu} />
+        <Row gap={8}>
+          {collapsed() && !settingsRoute() ? (
+            <ToolbarGroup id="destinations">
+              <Tool
+                id="toolbar-search"
+                icon="magnifying-glass"
+                label={common.search}
+                tip={common.search + (onMac() ? " (⌘F)" : " (Ctrl+F)")}
+                onPress={p.find}
+              />
+              {p.projects.length ? (
+                <More id="toolbar-projects" icon="folder" label={common.projects} items={projectMenu} />
+              ) : null}
+              <Tool id="toolbar-settings" icon="gear-six" label={common.settings} onPress={() => settings()} />
+            </ToolbarGroup>
           ) : null}
-          <Tool id="toolbar-settings" icon="gear-six" label={common.settings} onPress={() => settings()} />
+          {p.tools?.trailing?.()}
         </Row>
-      ) : null}
+      </View>
     </View>
   );
 }

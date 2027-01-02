@@ -41,8 +41,8 @@ struct WeChatImportPage: View {
         case .idle:
           if url == nil && phone.book.weChatDays.isEmpty {
             VStack(alignment: .leading, spacing: 12) {
-              Image(systemName: "bubble.left.and.bubble.right")
-                .font(.title2).foregroundStyle(Paper.accent).accessibilityHidden(true)
+              Image("WeChatSource").resizable().scaledToFit()
+                .frame(width: 26, height: 26).accessibilityHidden(true)
               SwiftUI.Text(words("保存一段微信聊天", "Save a WeChat conversation"))
                 .font(Paper.title).foregroundStyle(Paper.ink).accessibilityAddTraits(.isHeader)
               SwiftUI.Text(words("在微信里多选消息，点「合并转发」和「转发到其他应用」，再选 Tacit。",

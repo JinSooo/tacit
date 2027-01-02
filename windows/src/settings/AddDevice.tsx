@@ -1,3 +1,4 @@
+import { onMac } from "../bridge";
 import { cleanup, computed, effect, signal } from "nsh";
 import { api } from "../api";
 import { deviceActionMessage } from "../deviceErrors";
@@ -58,7 +59,7 @@ export function AddDevice(p: {
     busy.set(true);
     error.set(undefined);
     try {
-      const state = p.local ? await api.deviceFirewall().catch(() => "unknown" as const) : "allowed";
+      const state = p.local && !onMac() ? await api.deviceFirewall().catch(() => "unknown" as const) : "allowed";
       if (!live) return;
       if (keepsDevicesOut(state)) {
         blocked.set({ kind, state });
