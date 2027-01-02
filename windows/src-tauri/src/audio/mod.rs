@@ -375,11 +375,7 @@ mod tests {
         // sources can stage blobs in a temporary file.
         assert_eq!(capabilities["host"], serde_json::json!(["invoke"]));
         assert!(capabilities.get("audio").is_none());
-        // Imported movies are the only exception. The URL is a short-lived
-        // per-item lease. It cannot open voice samples or other Hub routes.
-        assert_eq!(capabilities["network"], serde_json::json!({
-            "http": [{"host":"127.0.0.1","scheme":"http","methods":["GET","HEAD"],"pathPrefix":"/v1/media/preview/"}]
-        }));
+        assert!(capabilities.get("network").is_none());
         assert!(capabilities.get("fs").is_none());
     }
 }
