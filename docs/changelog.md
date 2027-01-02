@@ -14,6 +14,14 @@ This page lists changes in released versions of Tacit. Dates are in UTC.
 
 ## Mac
 
+### 1.4.0 (2027-01-02)
+
+- **Save a sentence from your screen.** In your local library, choose **Select a quote › Save excerpt** and check the text and source. After the screen text expires in 48 hours, you can still find the excerpt in **Search › Excerpts**. Deleting the source or making it private removes the excerpt too.
+- **Add a decision to a conversation.** Select a passage in the transcript and choose **Quote in a note**. You can revisit the wording you quoted. Removing the quote keeps what you wrote. Excerpts and quote links stay in the local library and its encrypted backups, out of reach of paired devices and AI tools.
+- **Keep one recording.** Before the audio expires, choose **Keep this recording** on the computer that recorded it. Check the start and end times. The entire recording is protected from expiry and routine space cleanup. Other recordings keep their usual schedules.
+- **Back up to your own drive.** Open **Settings › General › Automatic backup › Cloud drive…** and select a synced folder from Google Drive or another provider. If your Baidu Netdisk or Aliyun Drive client has no synced folder, save an encrypted file and upload it manually. Check the upload in your drive app.
+- **Replay a line after local audio expires.** Turn on **Long-term storage** under **Automatic backup** and complete a backup first. In the original computer’s local library, choose **Play from archive** when Tacit can verify the line’s position. For audio recorded on another device, join the backup and enable long-term storage on that device. Keep each device’s recovery key separate from the backup.
+
 ### 1.3.0 (2027-01-02)
 
 - **Get a name suggestion from a familiar voice.** With the speaker’s consent, select **Remember this voice on this computer** when naming them. Next time you name a speaker, Tacit can suggest a match for you to confirm. Entering a name alone doesn’t save a voiceprint.
@@ -402,6 +410,14 @@ This page lists changes in released versions of Tacit. Dates are in UTC.
 
 ## Android
 
+### 1.4.0 (2027-01-02)
+
+- **Keep one phone recording.** Before the audio expires, choose **Keep just this recording** in the conversation. The whole recording stays on this phone through expiry and routine space cleanup.
+- **Decide whether to keep an interview before it starts.** With daily recording on, get everyone’s permission, tap **Start interview** and choose **Keep this audio indefinitely on this phone**. Interviews last up to 60 minutes and end if interrupted. Retention for everyday recordings, calls and meetings stays the same.
+- **Save a phone backup to your own drive.** In **Settings › Cloud backup**, tap **Save encrypted backup file**. Store the file’s recovery key separately, then choose a drive or save the file on your phone. On a new phone, tap **Restore from file** and use the matching key.
+- **Share a backup drive with your computer.** Syncing text alone leaves phone audio out of the backup. Allow the phone to join on the main computer, then join from **Settings › Cloud backup** on the phone. The phone encrypts its backup before sending it over a direct connection. Save the key separately and check the upload in your computer’s drive app.
+- **Replay one line on the original phone.** After joining the computer’s drive backup, enable **Long-term storage** and complete a backup. When local audio is gone, **Play from archive** works over a direct connection to the main computer if Tacit can verify the line’s position. For direct S3 or WebDAV backups, choose **Play from backup**. If the connection drops, retry beside the same line.
+
 ### 1.3.0 (2027-01-02)
 
 - **Pick up where you left off.** Open a conversation and go back to the timeline. The same entry stays in place, even if you jumped to it with the time ruler.
@@ -691,6 +707,14 @@ This page lists changes in released versions of Tacit. Dates are in UTC.
 [Release details on GitHub](https://github.com/JinSooo/tacit/releases/tag/android-v0.8.0)
 
 ## Windows
+
+### 1.4.0 (2027-01-02)
+
+- **Save a sentence from your screen.** In your local library, choose **Select a quote › Save excerpt** and check the text and source. After the screen text expires in 48 hours, you can still find the excerpt in **Search › Excerpts**. Deleting the source or making it private removes the excerpt too.
+- **Add a decision to a conversation.** Select a passage in the transcript and choose **Quote in a note**. You can revisit the wording you quoted. Removing the quote keeps what you wrote. Excerpts and quote links stay in the local library and its encrypted backups, out of reach of paired devices and AI tools.
+- **Keep one recording.** Before the audio expires, choose **Keep this recording** on the computer that recorded it. Check the start and end times. The entire recording is protected from expiry and routine space cleanup. Other recordings keep their usual schedules.
+- **Back up to your own drive.** Open **Settings › General › Automatic backup › Cloud drive…** and select a synced folder from Google Drive or another provider. If your Baidu Netdisk or Aliyun Drive client has no synced folder, save an encrypted file and upload it manually. Check the upload in your drive app.
+- **Replay a line after local audio expires.** Turn on **Long-term storage** under **Automatic backup** and complete a backup first. In the original computer’s local library, choose **Play from archive** when Tacit can verify the line’s position. For audio recorded on another device, join the backup and enable long-term storage on that device. Keep each device’s recovery key separate from the backup.
 
 ### 1.3.0 (2027-01-02)
 
