@@ -194,4 +194,8 @@ test("the repository accounts for every detected Windows parity gap and operatio
   const facts = await inspectParity(join(import.meta.dir, ".."));
   expect(reconcile(facts.observed, registry)).toEqual({ missing: [], stale: [], invalid: [] });
   expect(facts.unknown).toEqual([]);
+  // Both desktops manage the same local endpoints. Pairing never grants these operations.
+  const mcp = (routes: ReadonlySet<string>) => [...routes].filter(route => / \/v1\/settings\/mcp(?:\/|$)/.test(route)).sort();
+  expect(mcp(facts.mac)).toEqual(mcp(facts.win));
+  expect(mcp(facts.remote.routes)).toEqual([]);
 });

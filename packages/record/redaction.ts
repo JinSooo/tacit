@@ -17,6 +17,7 @@ export function redactString(input: string): { text: string; count: number } {
     // Match ASCII word boundaries explicitly so adjacent Han text behaves the same in every engine.
     ["Basic", /(?<=(?<![A-Za-z0-9_])(?:Proxy-)?Authorization:[ \t]*Basic[ \t]+)[A-Za-z0-9+/]+=*/gi],
     ["AWS", /(?<![A-Za-z0-9_])(?:AKIA|ASIA)[A-Z0-9]{16}(?![A-Za-z0-9_])/g],
+    ["Tacit MCP", /tacit_mcp_[A-Za-z0-9_-]{16,}/g],
     ["GitHub", /(?<![A-Za-z0-9_])(?:gh[pors]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})(?![A-Za-z0-9_])/g],
     ["Anthropic", /(?<![A-Za-z0-9_])sk-ant-[A-Za-z0-9_-]{16,}/g],
     ["OpenAI", /(?<![A-Za-z0-9_])sk-(?!ant-)[A-Za-z0-9_-]{16,}/g],

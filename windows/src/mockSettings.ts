@@ -35,6 +35,8 @@ export function createMockSettings(scenario: string, now: string) {
     { id: "codex", label: "Codex", installed: true, connected: scenario !== "setup", latest_query: { at: now, ok: true, returned: true } },
     { id: "claude-desktop", label: "Claude Desktop", installed: true, connected: false },
   ];
+  const mcpKeys: { id: string; name: string; created_at: string }[] = [];
+  let mcpSharing = false, issuedKeys = 0;
   const otherMcp = { command: "C:\\Example\\Tacit\\runtime\\bun.exe", args: ["--config=NUL", "--no-env-file", "C:\\Example\\Tacit\\runtime\\hub\\src\\cli.ts", "mcp", "--tool", "mcp"] };
   const status: ServiceStatus = {
     listen: { host: "127.0.0.1", port: 47823 },
@@ -164,6 +166,22 @@ export function createMockSettings(scenario: string, now: string) {
       }
       if (path === "/v1/audio/purge") return { purge_before: now };
       if (path === "/v1/settings/agents") return clone({ tools, other_mcp: otherMcp });
+      if (path === "/v1/settings/mcp" || path.startsWith("/v1/settings/mcp/")) {
+        if (method === "POST" && path.endsWith("/keys")) {
+          const key = { id: String(++issuedKeys), name: String(body.name), created_at: now };
+          mcpKeys.push(key);
+          return { id: key.id, copied: true };
+        }
+        if (method === "DELETE") {
+          const index = mcpKeys.findIndex(key => path.endsWith("/" + key.id));
+          if (index >= 0) mcpKeys.splice(index, 1);
+          if (!mcpKeys.length) mcpSharing = false;
+        }
+        if (method === "PUT" && path.endsWith("/sharing")) mcpSharing = !!body.enabled && !!mcpKeys.length;
+        return clone({ keys: mcpKeys, url: mcpKeys.length ? "http://127.0.0.1:49155/mcp" : undefined,
+          sharing: { available: true, enabled: mcpSharing, starting: false, interrupted: false,
+            url: mcpSharing ? "https://orchard.example.ts.net:49155/mcp" : undefined } });
+      }
       if (path.startsWith("/v1/settings/agents/") && method === "PUT") {
         const tool = tools.find(item => item.id === path.split("/").at(-1));
         if (tool) tool.connected = Boolean(body.connected);

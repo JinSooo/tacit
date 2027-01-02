@@ -107,6 +107,145 @@ test("agent setup explains non-private access before connection, then requires c
   await a.press("id:manual-command");
   expect(a.texts().join("")).toContain("参数");
 });
+test("MCP URL access separates local, Tailscale and SSH and confirms individual revocation", async () => {
+  const a = await open("./Models.tsx", size);
+  await a.waitFor("id:settings-mcpAccess");
+  await a.press("id:settings-mcpAccess");
+  await a.waitFor("id:mcp-create");
+  expect(a.texts().join("")).not.toContain("127.0.0.1");
+  expect(a.texts().join("")).not.toContain("ts.net");
+  await a.press("id:mcp-create");
+  await a.waitFor("id:mcp-name");
+  expect(a.texts().join("")).toContain("非私密记录");
+  await a.type("id:mcp-name", "Tablet");
+  await a.press("id:mcp-confirm-create");
+  await a.waitFor("id:mcp-done");
+  expect(a.texts()).toContain("密钥已复制");
+  await a.press("id:mcp-done");
+  await a.waitFor("id:mcp-copy-local");
+  expect(a.texts()).toContain("Tablet");
+  expect(a.texts().join("")).not.toContain("ts.net");
+  expect(a.texts().join("")).toContain("所有有效密钥");
+  expect(a.texts().join("")).toContain("公开设备域名");
+  expect(a.texts().join("")).toContain("自动恢复");
+  await a.press("id:mcp-share");
+  await a.waitFor("id:mcp-copy-shared");
+  expect(a.texts()).toContain("https://orchard.example.ts.net:49155/mcp");
+  await a.press("id:mcp-help");
+  expect(a.texts().join("")).toContain("MagicDNS");
+  expect(a.texts().join("")).toContain("example.ts.net");
+  await a.press("id:mcp-stop");
+  await a.waitFor("id:mcp-share");
+  expect(a.texts().join("")).not.toContain("ts.net");
+  expect(a.texts()).toContain("http://127.0.0.1:49155/mcp");
+  await a.press("id:mcp-ssh");
+  expect(a.texts().join("")).toContain("-L 127.0.0.1:49155:127.0.0.1:49155");
+  await a.press("id:mcp-revoke-1");
+  await a.press("取消");
+  expect(a.texts()).toContain("Tablet");
+  await a.press("id:mcp-revoke-1");
+  await a.press("id:mcp-confirm-revoke");
+  await a.waitFor("创建密钥后生成地址");
+  expect(a.texts()).not.toContain("Tablet");
+  expect(a.texts().join("")).not.toContain("127.0.0.1");
+});
+test("an unavailable agent list does not hide local URL management", async () => {
+  const a = await open("./Models.tsx", { ...size, host: { params: { agentFailure: true } } });
+  await a.waitFor("id:settings-mcpAccess");
+  await a.press("id:settings-mcpAccess");
+  await a.waitFor("id:mcp-create");
+});
+test("MCP shows the live route without a stale connection error after a failed manual retry", async () => {
+  const a = await open("./Models.tsx", {
+    ...size, host: { params: { restoreError: "share_offline", recoverAfterRetry: true } },
+  });
+  await a.waitFor("id:settings-mcpAccess");
+  await a.press("id:settings-mcpAccess");
+  await a.waitFor("id:mcp-reconnect");
+  await a.press("id:mcp-reconnect");
+  await a.waitFor("id:mcp-copy-shared");
+  expect(a.texts().join("")).not.toContain("请在这台电脑上连接 Tailscale");
+});
+test("English recovery on a narrow screen offers retry and stop while the network is offline", async () => {
+  const a = await open("./Models.tsx", { platform: "windows", width: 665, height: 610,
+    host: { params: { english: true, restoreError: "share_offline" } } });
+  await a.waitFor("id:settings-mcpAccess");
+  await a.press("id:settings-mcpAccess");
+  await a.waitFor("id:mcp-reconnect");
+  expect(a.texts()).toContain("Connect to Tailscale on this computer.");
+  expect(a.texts()).toContain("Stop sharing");
+  await a.press("id:mcp-stop");
+  await a.waitFor("id:mcp-share");
+  expect(a.texts().join("")).toContain("Sharing resumes after a restart");
+});
+for (const platform of ["macos", "windows"] as const) {
+  test(platform + " remote connections show where to manage keys without calling a local-only API", async () => {
+    const a = await open("./Models.tsx", { ...size, platform, host: { params: { remote: true, mac: platform === "macos" } } });
+    await a.waitFor("id:settings-mcpAccess");
+    await a.press("id:settings-mcpAccess");
+    await a.waitFor("请在保存记录的电脑上打开「设置 → AI → MCP 服务地址」。");
+    expect(a.texts()).not.toContain("unexpected local call");
+    expect(a.texts()).not.toContain("创建密钥");
+  });
+  test(platform + " a failed automatic start can be disabled without a working URL", async () => {
+    const a = await open("./Models.tsx", { platform, width: 710, height: 640,
+      host: { params: { mac: platform === "macos", restoreError: "share_host_changed" } } });
+    await a.waitFor("id:settings-mcpAccess");
+    await a.press("id:settings-mcpAccess");
+    await a.waitFor("id:mcp-stop");
+    expect(a.texts().join("")).toContain("域名已更改");
+    expect(a.texts().join("")).not.toContain("https://");
+    await a.press("id:mcp-stop");
+    await a.waitFor("id:mcp-share");
+    expect(a.texts().join("")).toContain("127.0.0.1");
+  });
+}
+
+test("failed MCP clipboard writes explain recovery and leave the new key revocable", async () => {
+  const a = await open("./Models.tsx", { ...size, width: 710, height: 640 });
+  await a.waitFor("id:settings-mcpAccess");
+  await a.press("id:settings-mcpAccess");
+  await a.waitFor("id:mcp-create");
+  await a.press("id:mcp-create");
+  await a.type("id:mcp-name", "Blocked clipboard");
+  await a.press("id:mcp-confirm-create");
+  await a.waitFor("id:mcp-done");
+  expect(a.texts()).toContain("密钥未复制");
+  expect(a.texts().join("")).toContain("撤销后重新创建");
+  await a.press("id:mcp-done");
+  await a.waitFor("id:mcp-revoke-1");
+  await a.press("id:mcp-revoke-1");
+  await a.press("id:mcp-confirm-revoke");
+  await a.waitFor("创建密钥后生成地址");
+});
+
+for (const platform of ["macos", "windows"] as const) {
+  test(platform + " shows the actual MCP key state after an unconfirmed save without resubmitting", async () => {
+    const a = await open("./Models.tsx", { platform, width: 710, height: 640 });
+    await a.waitFor("id:settings-mcpAccess");
+    await a.press("id:settings-mcpAccess");
+    await a.waitFor("id:mcp-create");
+    await a.press("id:mcp-create");
+    await a.type("id:mcp-name", "Unconfirmed");
+    await a.press("id:mcp-confirm-create");
+    await a.waitFor("id:mcp-done");
+    expect(a.texts()).toContain("密钥未复制");
+    expect(a.texts().join("")).toContain("撤销后重新创建");
+    expect(a.texts()).not.toContain("创建并复制");
+    await a.press("id:mcp-done");
+    await a.waitFor("id:mcp-revoke-1");
+    await a.press("id:mcp-revoke-1");
+    await a.press("id:mcp-confirm-revoke");
+    await a.waitFor("id:mcp-done");
+    expect(a.texts()).toContain("密钥已停用");
+    expect(a.texts().join("")).toContain("重启后台后");
+    expect(a.texts()).not.toContain("撤销密钥？");
+    await a.press("id:mcp-done");
+    await a.waitFor("创建密钥后生成地址");
+    expect(a.texts()).not.toContain("Unconfirmed");
+  });
+}
+
 test("token limits validate decimals and save as whole tokens", async () => {
   const a = await open("./Models.tsx", size);
   await a.waitFor("id:settings-schedule");

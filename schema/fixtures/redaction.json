@@ -1,6 +1,11 @@
 {
   "strings": [
     {
+      "input": "手机使用 tacit_mcp_demo-only_1234567890abcdefghijkLMNOPQRSTuvx 查询",
+      "text": "手机使用 [已脱敏:Tacit MCP] 查询",
+      "count": 1
+    },
+    {
       "input": "-----BEGIN RSA PRIVATE KEY-----\nSYNTHETICCONTENT\n-----END RSA PRIVATE KEY-----",
       "text": "[已脱敏:私钥]",
       "count": 1

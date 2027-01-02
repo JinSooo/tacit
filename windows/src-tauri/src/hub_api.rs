@@ -55,6 +55,10 @@ pub(super) fn is_manual(body: &Option<Value>) -> bool {
     body.as_ref().and_then(|value| value["source"].as_str()).is_some_and(|source| source.starts_with("manual."))
 }
 
+fn mcp_access(path: &str) -> bool {
+    path == "/v1/settings/mcp" || path.starts_with("/v1/settings/mcp/")
+}
+
 fn take_expected_generation(
     method: &Method, path: &str, query: &mut BTreeMap<String, String>, body: &mut Option<Value>,
 ) -> Result<Option<u64>, &'static str> {
@@ -72,7 +76,7 @@ fn take_expected_generation(
     if let Some(fields) = body.as_mut().and_then(Value::as_object_mut) {
         fields.remove("backend_generation");
     }
-    if generation.is_some() || bound_read || recent_deletion || quote_marks || diagnostic_case || segment_write || audio_cut {
+    if generation.is_some() || bound_read || recent_deletion || quote_marks || diagnostic_case || segment_write || audio_cut || mcp_access(path) {
         generation.and_then(|value| value.parse::<u64>().ok()).map(Some).ok_or("background_unavailable")
     } else {
         Ok(None)
@@ -94,6 +98,9 @@ pub(crate) async fn request(
     if let Some(generation) = take_expected_generation(&method, path, &mut query, &mut body)? {
         let binding = state.remote.live_read_binding().await
             .filter(|&(current, _)| current == generation).ok_or("background_unavailable")?;
+        if binding.1 && mcp_access(path) {
+            return Err("background_unavailable".into());
+        }
         let reply = if binding.1 {
             remote_request(state, method, path, Some(&query), body, Some(binding)).await?
         } else {
@@ -364,6 +371,24 @@ pub(crate) fn hub_cancel_ask(id: String) {
     }
 }
 
+#[cfg(windows)]
+fn mcp_window_active(window: &Window) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+    // NSH's native child owns keyboard focus. Check the foreground top-level
+    // window instead of requiring WM_SETFOCUS on its Tauri parent.
+    !crate::capture::is_session_locked() && window.hwnd().is_ok_and(|owner| {
+        // SAFETY: reads the current foreground handle without dereferencing it.
+        !owner.0.is_null() && owner.0 == unsafe { GetForegroundWindow() }
+    })
+}
+
+// Keep secret material entirely in the native process, including copy failures.
+fn mcp_key_reply(body: &Value, copy: impl FnOnce(String) -> bool) -> Result<Value, String> {
+    let id = body["id"].as_str().ok_or("background_unavailable")?;
+    let secret = body["secret"].as_str().filter(|s| s.starts_with("tacit_mcp_")).ok_or("background_unavailable")?;
+    Ok(json!({ "id": id, "copied": copy(secret.to_owned()) }))
+}
+
 pub(crate) async fn hub_request(
     state: State<'_, Arc<AppState>>,
     window: Window,
@@ -382,6 +407,11 @@ pub(crate) async fn hub_request(
         _ => return Err("invalid_api_method".into()),
     };
     let ask = method == Method::POST && path == "/v1/ask";
+    let creating_mcp_key = method == Method::POST && path == "/v1/settings/mcp/keys";
+    #[cfg(windows)]
+    if mcp_access(&path) && method != Method::GET && !mcp_window_active(&window) {
+        return Err("background_unavailable".into());
+    }
     let section = match path.as_str() {
         "/v1/settings/devices" if method == Method::GET => Some("devices"),
         "/v1/settings/relay" if method == Method::GET => Some("relay"),
@@ -394,7 +424,18 @@ pub(crate) async fn hub_request(
                 serde_json::json!({ "channel": channel, "id": id })).map_err(|_| "cancelled".to_owned())
         }, future).await;
     }
-    let reply = future.await;
+    let mut reply = future.await;
+    if creating_mcp_key {
+        if let Ok(response) = &mut reply {
+            if (200..300).contains(&response.status) {
+                response.body = mcp_key_reply(&response.body, |secret| {
+                    #[cfg(windows)]
+                    if !mcp_window_active(&window) { return false; }
+                    crate::clipboard::copy_secret(window, secret).is_ok()
+                })?;
+            }
+        }
+    }
     if let (Some(section), Some(reason)) = (section, read_failure(&reply)) {
         diagnostic_log::record(&state.paths.data_dir, diagnostic_log::Event::SettingsReadFailed { section, reason });
     }
@@ -694,6 +735,18 @@ mod tests {
     }
 
     #[test]
+    fn mcp_secrets_never_reach_the_renderer() {
+        let body = json!({ "id": "sample", "secret": "tacit_mcp_example" });
+        for copied in [true, false] {
+            let reply = super::mcp_key_reply(&body, |key| {
+                assert_eq!(key, "tacit_mcp_example");
+                copied
+            }).unwrap();
+            assert_eq!(reply, json!({ "id": "sample", "copied": copied }));
+        }
+    }
+
+    #[test]
     fn segment_requests_require_a_generation_and_strip_it_from_the_wire_payload() {
         use super::take_expected_generation;
         use reqwest::Method;
@@ -704,6 +757,11 @@ mod tests {
             (Method::DELETE, "/v1/days/2026-11-24/segments/fixture"),
             (Method::POST, "/v1/days/2026-11-24/segments/fixture/exclude"),
             (Method::POST, "/v1/audio/cut/commit"),
+            (Method::GET, "/v1/settings/mcp"),
+            (Method::POST, "/v1/settings/mcp/keys"),
+            (Method::POST, "/v1/settings/mcp/retry"),
+            (Method::PUT, "/v1/settings/mcp/sharing"),
+            (Method::DELETE, "/v1/settings/mcp/keys/0123456789abcdef"),
         ] {
             assert_eq!(take_expected_generation(&method, path, &mut BTreeMap::new(), &mut None), Err("background_unavailable"));
             let mut query = BTreeMap::from([("backend_generation".into(), "12".into())]);

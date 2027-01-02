@@ -824,4 +824,14 @@ enum KeyBackup {
     pb.setString("", forType: .init("org.nspasteboard.TransientType"))
     return .copied
   }
+
+  @MainActor static func copySecret(_ value: String, to board: NSPasteboard = .general,
+                                    options: NSPasteboard.ContentsOptions = .currentHostOnly) -> Bool {
+    let item = NSPasteboardItem()
+    guard !value.isEmpty, item.setData(Data(), forType: .init("org.nspasteboard.ConcealedType")),
+          item.setData(Data(), forType: .init("org.nspasteboard.TransientType")),
+          item.setString(value, forType: .string) else { return false }
+    board.prepareForNewContents(with: options)
+    return board.writeObjects([item])
+  }
 }

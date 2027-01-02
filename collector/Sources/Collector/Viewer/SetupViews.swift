@@ -171,6 +171,7 @@ struct AgentSettingsView: View {
   @Environment(ViewerStore.self) private var store
   @State private var connections = AgentConnections()
   @State private var showInstructions = false
+  @State private var showMCP = false
 
   var body: some View {
     SettingsForm {
@@ -186,6 +187,9 @@ struct AgentSettingsView: View {
         if !store.canManageBackend {
           SettingsMessage(text: L10n.Settings.agentDirectNotice, warning: false)
           Button(L10n.Settings.openBackendSettings) { store.openBackendSettings() }
+        } else if store.isRemoteBackend {
+          SettingsMessage(text: L10n.text(zh: "请在保存记录的电脑上打开「设置 → AI → MCP 服务地址」。",
+                                           en: "Open Settings → AI → MCP server URL on the computer that stores your records."), warning: false)
         } else if let tools = connections.tools {
           AgentToolRows(tools: tools, busy: connections.busy, connect: { tool in
             connections.select(tool)
@@ -194,6 +198,10 @@ struct AgentSettingsView: View {
           ProgressView().frame(maxWidth: .infinity)
         }
         if let error = connections.loadError { SettingsMessage(text: error) }
+        if store.canManageBackend && !store.isRemoteBackend {
+          SettingsLinkRow(title: MCPSettingsSheet.title, icon: "link",
+                          value: L10n.text(zh: "本机与其他设备", en: "This computer and other devices")) { showMCP = true }
+        }
       } header: {
         AgentToolsHeader()
       }
@@ -203,6 +211,11 @@ struct AgentSettingsView: View {
     .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
       guard store.canManageBackend, connections.busy == nil else { return }
       Task { await load() }
+    }
+    .sheet(isPresented: $showMCP) {
+      if let binding = store.api.currentBinding, binding.remote == nil, store.canManageBackend {
+        MCPSettingsSheet(connections: MCPConnections(api: store.api, binding: binding))
+      }
     }
     .sheet(isPresented: $showInstructions) {
       if let otherMCP = connections.otherMCP { AgentConnectionInstructions(config: otherMCP, local: !store.isRemoteBackend) }
@@ -227,6 +240,7 @@ struct AgentSettingsView: View {
   }
 
   private func load() async {
+    guard !store.isRemoteBackend else { return }
     await connections.load { try await store.api.agentSettings() }
   }
 }

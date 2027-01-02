@@ -1,4 +1,4 @@
-<!-- source: README.md @ 53aa226d306040cea888f0f068658088b6f52bc0 -->
+<!-- source: README.md @ a42c5999d6f5b4f656913c647c8e82bc2d39eccd -->
 
 <p align="center">
   <picture>
@@ -69,7 +69,7 @@ An assistant that looks up the two records can use both the test results and the
 
 > Use the smaller model for live captions. Afterward, let the larger model check names.
 
-The assistant decides when to search. Review its queries in **Settings › Privacy › What AI has read**. MCP can also append text or [import local images, audio and video](docs/importing-media.md) at your request. Assistants that can run the local `tacit` command can also mark tasks done or rename projects. Check the requested action before granting access.
+The assistant decides when to search. Review its queries in **Settings › Privacy › What AI has read**. [Other devices can query by URL](docs/ai-tools-and-models.md#connect-by-url-on-this-computer-or-another-device) with read-only access. A local command connection can also append text or [import local images, audio and video](docs/importing-media.md) at your request. Assistants that can run the local `tacit` command can also mark tasks done or rename projects. Check the requested action before granting access.
 
 ## Where your records go
 

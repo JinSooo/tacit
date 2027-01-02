@@ -357,14 +357,18 @@ test("desktop restore excludes other readers through replacement and can retry a
     source.run("create", ["--output", path]);
     const args = target.restore(path, undefined, "database");
     const before = readFileSync(target.file);
+    const grants = join(target.directory, "mcp-access.enc");
+    writeFileSync(grants, "target grants");
     await whileInterrupted(crashPreload(temp.base), "publish", target,
       ["backup", "restore-local", "--data-dir", target.directory, ...args], () => {
         expect(() => acquireHistoryAccess(target.directory, false, ".history-access", false)).toThrow("backup_database_in_use");
       }, sourceKey);
     recoverHistoryRestore(target.directory);
     expect(readFileSync(target.file).equals(before)).toBe(true);
+    expect(readFileSync(grants, "utf8")).toBe("target grants");
     expect(existsSync(join(target.directory, restoreDirectory))).toBe(false);
     expect(target.run("restore-local", args, sourceKey).database.records).toBe(1);
+    expect(existsSync(grants)).toBe(false);
     const restored = new HubDB(target.file, targetKey);
     try { expect(restored.get(note.id)?.body).toBe(note.body); }
     finally { restored.close(); }
@@ -378,6 +382,8 @@ test("startup recovery discards a pre-commit stage and finishes a committed rest
     const hub = join(machineDir.directory, "hub.json");
     const pending = join(machineDir.directory, restoreDirectory);
     const firstChoice = join(machineDir.directory, ".initial-history-choice");
+    const grants = join(machineDir.directory, "mcp-access.enc");
+    writeFileSync(grants, "target grants");
     writeFileSync(firstChoice, "pending\n");
     writeFileSync(hub, '{"port":47898}\n');
     for (const committed of [false, true]) {
@@ -390,6 +396,7 @@ test("startup recovery discards a pre-commit stage and finishes a committed rest
       new HubDB(machineDir.file, targetKey).close();
       expect(existsSync(pending)).toBe(false);
       expect(existsSync(firstChoice)).toBe(!committed);
+      expect(existsSync(grants)).toBe(!committed);
       expect(JSON.parse(readFileSync(hub, "utf8"))).toEqual(committed
         ? { port: 47899, timezone: "Asia/Tokyo" } : { port: 47898 });
     }

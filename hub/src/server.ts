@@ -8,6 +8,7 @@ import { currentNow } from "./now-status.ts";
 import { logFailure } from "./diagnostics.ts";
 import { BusyResponses, isDatabaseBusy } from "./db-busy.ts";
 import { AudioStore } from "./audio.ts";
+import { McpAccess } from "./mcp-access.ts";
 import { AgentReads } from "./agent.ts";
 import { agentAction } from "./agent-actions.ts";
 import { isAgentAction, isAgentRead } from "./agent-operations.ts";
@@ -97,7 +98,7 @@ function authorized(request: Request, token: string): boolean {
 }
 
 /** settings 不传时用默认数据目录和系统钥匙串，不会重启进程。 */
-export function createHandler(options: { db: HubDB; token: string; agentToken?: string; port?: number; webDir?: string; settings?: SettingsDeps; devices?: DeviceService; mode?: HubMode; env?: NodeJS.ProcessEnv; deviceOnly?: boolean; mediaWorker?: MediaWorker }) {
+export function createHandler(options: { db: HubDB; token: string; agentToken?: string; port?: number; webDir?: string; settings?: SettingsDeps; devices?: DeviceService; mode?: HubMode; env?: NodeJS.ProcessEnv; deviceOnly?: boolean; mediaWorker?: MediaWorker; mcp?: McpAccess }) {
   if (!options.token) throw new Error("本地 token 不能为空");
   const { db, token } = options;
   const operations = new OperationLog(db);
@@ -132,6 +133,9 @@ export function createHandler(options: { db: HubDB; token: string; agentToken?: 
     const preview = media && /^\/v1\/media\/preview\/([a-f0-9]{64})$/.exec(url.pathname);
     if (media && preview) return media.play(preview[1]!,request);
     if (!admin && !agent) return Response.json({ error: "需要有效的 Bearer token" }, { status: 401 });
+    if (admin && options.mcp && (url.pathname === "/v1/settings/mcp" || url.pathname.startsWith("/v1/settings/mcp/"))) {
+      return options.mcp.manage(request, url.pathname);
+    }
     if (media && admin && url.pathname.startsWith("/v1/media/")) return media.local(request,url);
     if (media && method === "POST" && url.pathname === "/v1/agent/import") {
       const result = agentImport(db,url.searchParams.get("tool") ?? "",await request.json().catch(() => null));
@@ -556,6 +560,7 @@ function startListeners(options: StartServerOptions): RunningServer {
     } : options.deviceDeps?.onCommitted,
     alwaysListen: mode === "server",
   });
+  let mcp: McpAccess | undefined;
   const startLocal = (port: number) => {
     const local = Bun.serve({ hostname: "127.0.0.1", port, websocket: devices.events, fetch(request, server) {
       const path = new URL(request.url).pathname;
@@ -567,12 +572,15 @@ function startListeners(options: StartServerOptions): RunningServer {
       }
       // 测试连接最长等 60 秒，超过 Bun 默认的 10 秒空闲超时。
       if (path === "/v1/settings/models/test") server.timeout(request, 75);
+      // Sharing checks the route before and after starting the foreground proxy.
+      if (path === "/v1/settings/mcp/sharing") server.timeout(request, 15);
       // 问问最多调用三次模型（改写、回答、补查后再回答）。
       if (path === "/v1/ask") server.timeout(request, 240);
       if (path.startsWith("/v1/settings/relay") || path.startsWith("/v1/settings/devices/")) server.timeout(request, 0);
       return handler(request);
     } });
-    const handler = createHandler({ ...options, mode, env, devices, port: local.port });
+    if (mode === "mac" && dataDir) mcp = new McpAccess(options.db, dataDir, options.token, { lanPort });
+    const handler = createHandler({ ...options, mode, env, devices, port: local.port, mcp });
     return local;
   };
 
@@ -592,13 +600,14 @@ function startListeners(options: StartServerOptions): RunningServer {
   }
 
   localServer = startLocal(options.port ?? DEFAULT_PORT);
-  devices.start();
+  try { devices.start(); }
+  catch (error) { void mcp?.stop(); void localServer.stop(true); void devices.stop(true); throw error; }
   return {
     port: localServer.port ?? (options.port ?? DEFAULT_PORT),
     lanPort: devices.lanPort,
     hostname: localServer.hostname ?? "127.0.0.1",
     url: localServer.url,
     mode,
-    async stop(force?: boolean) { stopMedia(options.db); await Promise.all([localServer?.stop(force), devices.stop(force)]); },
+    async stop(force?: boolean) { stopMedia(options.db); await Promise.all([mcp?.stop(), localServer?.stop(force), devices.stop(force)]); },
   };
 }

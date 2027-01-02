@@ -2,6 +2,7 @@
 paths:
   - "hub/src/agent*.ts"
   - "hub/src/agent-cli/**"
+  - "hub/src/mcp-*.ts"
   - "hub/src/record-search.ts"
   - "hub/src/record-fts.ts"
   - "hub/src/record-quote.ts"
@@ -32,6 +33,8 @@ paths:
 ---
 
 # AI 工具接入、搜索与验收
+
+- 2027-01-02 用户确认。其他设备的 MCP 共享由用户主动开启，开启成功后可随后台重启自动恢复。手动停止或撤销最后一把密钥后保持关闭。本机连接继续独立可用。见 `hub/test/mcp-share.test.ts`。
 
 验收准确率、漏找、盲测、利用率、采集开销或成本时查 `docs/rules/agent-evaluation.md`。
 

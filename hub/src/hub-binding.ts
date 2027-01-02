@@ -12,7 +12,7 @@ export interface RemoteHubBinding {
 
 const maxBindingBytes = 64 * 1024;
 
-function readBindingFile(file: string): string | null {
+export function readBindingFile(file: string): string | null {
   // 与 Mac 端一致：数据目录本身是符号链接时拒绝（Mac 用 O_DIRECTORY|O_NOFOLLOW 打开目录）。
   const parent = dirname(file);
   const dir = lstatSync(parent, { throwIfNoEntry: false });

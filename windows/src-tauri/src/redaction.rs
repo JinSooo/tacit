@@ -110,6 +110,7 @@ fn patterns() -> &'static Patterns {
             simple: vec![
                 ("私钥", re(r"-----BEGIN ((?:[A-Z0-9]+ )*PRIVATE KEY)-----[\s\S]*?-----END \1-----")),
                 ("AWS", re(r"(?<![A-Za-z0-9_])(?:AKIA|ASIA)[A-Z0-9]{16}(?![A-Za-z0-9_])")),
+                ("Tacit MCP", re(r"tacit_mcp_[A-Za-z0-9_-]{16,}")),
                 ("GitHub", re(r"(?<![A-Za-z0-9_])(?:gh[pors]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})(?![A-Za-z0-9_])")),
                 ("Anthropic", re(r"(?<![A-Za-z0-9_])sk-ant-[A-Za-z0-9_-]{16,}")),
                 ("OpenAI", re(r"(?<![A-Za-z0-9_])sk-(?!ant-)[A-Za-z0-9_-]{16,}")),

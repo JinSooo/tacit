@@ -5,7 +5,7 @@ English | [简体中文](zh/ai-tools-and-models.md)
 | What do you want to do? | Where to go |
 | --- | --- |
 | Record AI sessions in the timeline | Open **Settings › Sources › AI sessions**. Choose which tools to record. [Supported tools](sources-and-recording.md#ai-sessions) |
-| Let an assistant look up your history | **Settings › AI**. Connect a local tool or copy the standard MCP configuration for another client. |
+| Let an assistant look up your history | **Settings › AI**. Connect a local tool or [use a server URL from another device](#connect-by-url-on-this-computer-or-another-device). |
 | Find out what uses your model | [When does Tacit use AI?](#when-does-tacit-use-ai) |
 | Summarize activities in your timeline | Choose a model in **Settings › AI › AI processing** and set the timing in **Settings › AI › Schedule and usage**. |
 
@@ -27,21 +27,41 @@ Open **Settings › AI** to manage these tools. Select a tool to review its perm
 
 Connecting registers Tacit’s MCP service. Claude Code, Codex, and Antigravity also get a Tacit skill and access to six commands. Tacit removes its own legacy session hooks, leaves unrelated hooks alone and keeps a backup of the configuration.
 
-When your goals or constraints could change a recommendation, Tacit prompts the assistant to check your own words before asking you to repeat them. This guidance travels with MCP even without the skill. After a project lookup or a search or timeline request with a project directory, subsequent searches and timeline requests on the same MCP connection reuse the latest directory. Unassigned records can be missed. For a review across projects, ask for it explicitly. The assistant can then use `scope="all"` without a directory for that request. This leaves the project for later requests unchanged.
+When your goals or constraints could change a recommendation, Tacit prompts the assistant to check your own words before asking you to repeat them. This guidance travels with MCP even without the skill. After a project lookup or a search or timeline request with a project directory, subsequent searches and timeline requests in the same MCP session reuse the latest directory. Unassigned records can be missed. For a review across projects, ask for it explicitly. The assistant can then use `scope="all"` without a directory for that request. This leaves the project for later requests unchanged.
 
 **When will a new conversation show up?** On Mac, Tacit saves each completed exchange on the next scan when Claude Code or Codex marks a reply as final. Project lookup also needs the conversation to be quiet for 10 minutes and the summary model to assign it to a task. Once it joins an existing work task, the assistant can read the source before the summary updates. New tasks may take longer. Smaller batches can increase model requests. Daily limits and cooldowns still apply.
 
 Ask the assistant to find a record you know exists. Check the read history under **Settings › Privacy › What AI has read**. The assistant decides whether to query Tacit. To disconnect, open the tool in **Settings › AI**, click **Disconnect**, and confirm.
 
+### Connect by URL on this computer or another device
+
+Open **Settings › AI › MCP server URL** on the Mac or Windows PC that stores your records. The other device needs an MCP client that supports Streamable HTTP and a Bearer token. Web pages cannot connect directly from a browser. Existing local connections keep working.
+
+1. Select **Create key**, name it for the device or tool and choose **Create and copy**. Save the key in a password manager before copying the URL. You can copy the key only once. Transfer it securely to the other device.
+2. **On this computer**, copy the local URL. **For another device**, join both devices to the same [Tailscale network](https://tailscale.com/docs/features/tailscale-serve), allow the devices to reach each other and enable HTTPS for the network. Under **Other devices** in Tacit, select **Start sharing**. Copy the `https://…/mcp` URL. Certificate issuance puts the device’s full domain name in [public certificate logs](https://tailscale.com/docs/how-to/set-up-https-certificates). The service remains private to your network.
+3. Select **Streamable HTTP** in the client, paste the full URL and enter just the key in **Bearer Token**. For clients with custom headers, use `Authorization: Bearer <key>`. Keep the key out of URLs and conversations. Try finding a non-private record and check **Settings › Privacy › What AI has read**.
+
+If you already have SSH access, expand **Connect with SSH**. Replace `user@host` in the command and run it on the other device. Keep the tunnel open and use the local URL there. Forward only the dedicated MCP port. Leave management and device sync ports private.
+
+URL connections offer read-only access to non-private records through `project`, `now`, `search`, `timeline` and `get`. Key names are labels. When sharing is on, every valid key works with the shared URL. Anyone with the key and network access can query these records. Results may reach the client’s model provider.
+
+When connecting or reconnecting, select a project with `project`, or pass its absolute path on the host computer as `cwd` to `search` or `timeline`. Stateless clients must supply the path on each project lookup. For an explicit cross-project query, omit the path and pass `scope="all"` on each call, including subsequent pages.
+
+Keep the host computer online. After you successfully start sharing, Tacit restores the same URL when its background service restarts. **Stop sharing** cancels automatic recovery and keeps the local URL and keys. If the private network or device domain changes, stop sharing, check the network and start sharing again. Give your clients the new URL. [Trouble connecting from another device?](troubleshooting.md#another-device-cannot-connect-to-mcp)
+
+**Revoke** immediately disables the selected key. Clients keep anything already read. Revoking the last key also closes both URLs and turns sharing off. If you lose a key, revoke it and create another. Restoring a backup disables the previous URL and keys on this computer. After a successful restore, create new keys and update your clients.
+
 ### Other MCP-compatible AI tools
 
-MCP clients can look up non-private records. At your request they can also add text and [import local images, audio or video](importing-media.md). Results enter the client’s conversation and may reach its model provider. Tools that can run local commands can also [act for you in Tacit](#acting-for-you-in-tacit).
+Clients that launch the local command (stdio) can look up non-private records. At your request they can also add text and [import local images, audio or video](importing-media.md). Results enter the client’s conversation and may reach its model provider. Tools that can run local commands can also [act for you in Tacit](#acting-for-you-in-tacit).
 
 **Other AI tools** can open the official install prompt in [TRAE China](https://docs.trae.cn/ide_mcp-server-install-links) or [VS Code](https://code.visualstudio.com/api/extension-guides/ai/mcp) for the bundled local runtime. Review the paths and confirm in the client. Opening a link does not confirm installation. For manual setup, choose **MCP JSON** or **Command and arguments**.
 
-Any AI tool that supports standard MCP—such as **Cursor**, **Kimi CLI**, **OpenCode**, **Gemini CLI**, or custom clients—can connect using the configuration shown under **Settings › AI › Other AI tools**. Copy the snippet into that tool's MCP config; Tacit logs reads under the client name reported by the tool.
+Any AI tool that supports stdio, including **Cursor**, **Kimi CLI**, **OpenCode**, **Gemini CLI**, or custom clients, can connect using the configuration shown under **Settings › AI › Other AI tools**. Copy the snippet into the tool’s MCP configuration. Tacit logs reads under the name reported by the client.
 
 ### Available MCP tools
+
+`history_append` and `history_import` require a local command (stdio) connection.
 
 | Tool | Purpose |
 | --- | --- |

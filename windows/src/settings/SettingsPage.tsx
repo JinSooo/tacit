@@ -17,6 +17,7 @@ import { CatchUp } from "./CatchUp";
 import { Devices } from "./Devices";
 import { FullBackup } from "./FullBackup";
 import { General } from "./General";
+import { McpAccess } from "./McpAccess";
 import { modelWords } from "./ModelWords";
 import { ModelPage } from "./Models";
 import { panelTitle, type Panel, type Subpage } from "./pages";
@@ -58,6 +59,7 @@ const pages: Record<Subpage["page"], Definition> = {
     Page: AgentTool,
     remote: true,
   },
+  mcpAccess: { title: () => t("MCP 服务地址", "MCP server URL"), Page: McpAccess },
   agentInstructions: { title: () => modelWords(lang()).toolInstructions, Page: AgentInstructions, remote: true },
   backend: { title: () => settingsWords(lang()).background, Page: Backend },
 };

@@ -8,6 +8,7 @@ object Secrets {
     private val patterns = listOf(
         Regex("-----BEGIN ((?:[A-Z0-9]+ )*PRIVATE KEY)-----[\\s\\S]*?(?:-----END \\1-----|\\z)"),
         Regex("(?<!(?-i:[A-Za-z0-9_]))(?:AKIA|ASIA)[A-Z0-9]{16}(?!(?-i:[A-Za-z0-9_]))"),
+        Regex("tacit_mcp_[A-Za-z0-9_-]{16,}"),
         Regex("(?<!(?-i:[A-Za-z0-9_]))(?:gh[pors]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})(?!(?-i:[A-Za-z0-9_]))"),
         Regex("(?<!(?-i:[A-Za-z0-9_]))sk-ant-[A-Za-z0-9_-]{16,}"),
         Regex("(?<!(?-i:[A-Za-z0-9_]))sk-(?!ant-)[A-Za-z0-9_-]{16,}"),

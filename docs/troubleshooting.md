@@ -44,6 +44,12 @@ Check that both computers use the same hub. Offline search covers downloaded tex
 
 If Tacit asks you to update before editing or deleting, update both the computer and its hub. If someone has already changed the record, open the latest version and compare it with your draft before trying again. To move the shared library to a new host, follow the [hub handoff steps](server-deployment.md#move-the-shared-hub-between-computers).
 
+## Another device cannot connect to MCP
+
+1. On the computer that stores the records, open **Settings › AI › MCP server URL**. Check for an active key and an HTTPS URL under **Other devices**. Both devices need access to each other on the same Tailscale network. Use Tailscale 1.52 or later on the host and enable HTTPS for the network.
+2. Choose Streamable HTTP in the other device's MCP client. Enter the full HTTPS URL and the Bearer token. The local URL works on the host or through an SSH tunnel. Opening the URL in a browser cannot test an MCP connection. If you get a 401 response, check for a mistyped or revoked key.
+3. If a proxy resets the connection, check DNS on the connecting device. On Windows, run `Resolve-DnsName orchard.example.ts.net -Type A` in PowerShell. Replace the sample name with the hostname from your URL, omitting the port and path. Compare the result with the host's address in Tailscale. If the proxy returns a synthetic address, direct only your private network's DNS suffix (for example, `.example.ts.net`) to [Tailscale MagicDNS](https://tailscale.com/docs/reference/faq/dns-resolv-conf). Windows supports [DNS rules for specific names](https://learn.microsoft.com/windows-server/networking/dns/name-resolution-policy-table). Keep the HTTPS hostname and certificate checks. If you cannot change the proxy, try [SSH forwarding](ai-tools-and-models.md#connect-by-url-on-this-computer-or-another-device).
+
 ## An AI search missed a record
 
 In **Settings › Data & Maintenance › Run log**, open the search entry to see how many original records that page returned. A page can contain only tasks or projects. Check any later pages, then search for a shorter phrase within the same dates, source and device. If you find the intended record, check that the hub had already received it when the AI searched. Older log entries may lack the original-record count.

@@ -3,7 +3,7 @@ import { api, RequestError } from "../api";
 import type { AgentState } from "../backendTypes";
 import type { AgentInstaller } from "../settingsTypes";
 import type { Lang } from "../i18n";
-import { back, canEdit, generation, lang as language, ready, subpage, t as l } from "../session";
+import { back, canEdit, generation, lang as language, ready, remote, subpage, t as l } from "../session";
 import {
   Button,
   Copy,
@@ -111,13 +111,20 @@ export function AgentTools() {
                 )
               }
             </Each>
-            <Link icon="plus" title={w.otherTools} to={{ page: "agentInstructions" }} />
           </>
         ) : data.error() ? (
           <Failure error={data.error()} retry={data.reload} />
         ) : (
           <Loading />
         )}
+        {canEdit() ? (
+          <Link icon="link" title={l("MCP 服务地址", "MCP server URL")}
+            value={remote() ? l("在保存记录的电脑上管理", "Manage on the host computer") : l("本机与其他设备", "This computer and other devices")}
+            to={{ page: "mcpAccess" }} />
+        ) : null}
+        {canEdit() && data.value() ? (
+          <Link icon="plus" title={w.otherTools} value={l("命令和 JSON", "Command and JSON")} to={{ page: "agentInstructions" }} />
+        ) : null}
       </Group>
     </Stack>
   );

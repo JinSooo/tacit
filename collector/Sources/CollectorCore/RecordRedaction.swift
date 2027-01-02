@@ -7,6 +7,7 @@ public enum RecordRedaction {
   private static let patterns: [(String, NSRegularExpression)] = [
     ("私钥", #"-----BEGIN ((?:[A-Z0-9]+ )*PRIVATE KEY)-----[\s\S]*?-----END \1-----"#),
     ("AWS", #"(?<![A-Za-z0-9_])(?:AKIA|ASIA)[A-Z0-9]{16}(?![A-Za-z0-9_])"#),
+    ("Tacit MCP", #"tacit_mcp_[A-Za-z0-9_-]{16,}"#),
     ("GitHub", #"(?<![A-Za-z0-9_])(?:gh[pors]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})(?![A-Za-z0-9_])"#),
     ("Anthropic", #"(?<![A-Za-z0-9_])sk-ant-[A-Za-z0-9_-]{16,}"#),
     ("OpenAI", #"(?<![A-Za-z0-9_])sk-(?!ant-)[A-Za-z0-9_-]{16,}"#),

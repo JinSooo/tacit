@@ -1,24 +1,66 @@
 import "unicode-segmenter/intl-polyfill";
-import { mount, signal, View } from "nsh";
+import { host as engine, mount, signal, View } from "nsh";
 import { connect } from "../src/bridge";
 import { initialize, settings, settingsRoute, overlays, back } from "../src/session";
 import { createMockSettings } from "../src/mockSettings";
+import { fixture } from "../src/mock";
+import type { StatusSnapshot } from "../src/backendTypes";
 import type { ModelSettings, ModelConfig } from "../src/settingsTypes";
 import { testHost } from "./fixture";
 import { Ai } from "../src/settings/Ai";
 import { ModelPage } from "../src/settings/Models";
 import { Schedule } from "../src/settings/Schedule";
+import { McpAccess } from "../src/settings/McpAccess";
 import { AgentTool, AgentInstructions } from "../src/settings/AgentTools";
 import { Button, Label, Page, Row } from "../src/ui/Controls";
 
 const mock = createMockSettings("timeline", "2026-01-10T00:00:00Z");
+const params = engine.params;
+const sample = fixture(new URLSearchParams({ lang: params.english ? "en" : "zh", mock: "timeline" }));
+if (params.restoreError) {
+  mock.request("/v1/settings/mcp/keys", "POST", { name: "Tablet" });
+  mock.request("/v1/settings/mcp/sharing", "PUT", { enabled: true });
+}
 const result = signal("no writes");
 let tests = 0,
+  recovered = false,
+  unconfirmed = "",
   grant: string | undefined;
 const host = testHost("timeline", {
+  get_status: async () => {
+    const local = await sample("get_status", {}) as StatusSnapshot;
+    return params.remote ? { ...local, remote: { ...local.remote, mode: "remote", generation: 7,
+      role: "admin", channel: { kind: "direct", origin: "http://fixture.example" } } } : local;
+  },
   hub_request: (args) => {
     const { path, method, body = {} } = args as { path: string; method: string; body?: Record<string, unknown> };
+    if (path.startsWith("/v1/settings/mcp") && (args.query as Record<string, string>)?.backend_generation === undefined) {
+      return { status: 403, body: {} };
+    }
+    if (params.remote && path.startsWith("/v1/settings/mcp")) {
+      result.set("unexpected local call");
+      return { status: 403, body: {} };
+    }
+    if (params.agentFailure && path === "/v1/settings/agents") return { status: 503, body: {} };
     const value = mock.request(path, method, body);
+    if (params.recoverAfterRetry && path === "/v1/settings/mcp/sharing" && body.enabled) {
+      // An automatic retry succeeds before the UI refreshes the failed manual attempt.
+      recovered = true;
+      return { status: 409, body: { error: params.restoreError } };
+    }
+    if (params.restoreError && !recovered && path === "/v1/settings/mcp" && (value as { sharing: { url?: string } }).sharing.url) {
+      return { status: 200, body: { ...value, sharing: { available: true, enabled: true,
+        starting: false, interrupted: true, error: params.restoreError } } };
+    }
+    if (path === "/v1/settings/mcp/keys" && body.name === "Blocked clipboard") {
+      return { status: 201, body: { id: "1", copied: false } };
+    }
+    if (path === "/v1/settings/mcp/keys" && body.name === "Unconfirmed") {
+      unconfirmed = path + "/" + (value as { id: string }).id;
+      return { status: 500, body: { error: "mcp_created_unconfirmed" } };
+    }
+    if (method === "DELETE" && path === unconfirmed)
+      return { status: 500, body: { error: "mcp_revoked_unconfirmed" } };
     if (path === "/v1/settings/models") {
       const response = value as ModelSettings;
       response.tier_info = { vision: { label: "图片理解", description: "识别窗口截图" } };
@@ -79,6 +121,8 @@ function App() {
             <AgentTool id={page()?.id} />
           ) : page()?.page === "agentInstructions" ? (
             <AgentInstructions />
+          ) : page()?.page === "mcpAccess" ? (
+            <McpAccess />
           ) : page()?.page === "schedule" ? (
             <Schedule />
           ) : (

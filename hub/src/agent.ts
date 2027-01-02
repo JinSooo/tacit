@@ -375,7 +375,7 @@ function timelineSegment(date: string, item: ReviewItem | DraftItem) {
 
 export class AgentReads {
   readonly store: DistillStore;
-  constructor(readonly hub: HubDB) { this.store = new DistillStore(hub); }
+  constructor(readonly hub: HubDB, private readonly mcpConnection?: string) { this.store = new DistillStore(hub); }
   private get notice() { return framing[readGeneral(this.hub).language].notice; }
 
   private projectAt(cwd: string, remote: string | null = null) {
@@ -386,8 +386,9 @@ export class AgentReads {
     // Win32 会把 /work 当成本盘目录。跨系统只比对同类路径，不在中枢探测另一台电脑的 git。
     const samePlatform = (repo: string) => clientPathPlatform(repo) === platform;
     const aliases = projects.map(project => ({ project, keys: { repos: project.keys.repos.filter(samePlatform) } }));
-    const local = platform === process.platform;
-    let project = projectForPath(cwd, aliases, platform)?.project;
+    const probe = !this.mcpConnection;
+    const local = probe && platform === process.platform;
+    let project = projectForPath(cwd, aliases, platform, probe)?.project;
     if (!project && local) {
       const repo = resolveRepoRoot(cwd, aliases);
       if (repo) project = projectForPath(repo, aliases, platform)?.project;
@@ -395,7 +396,7 @@ export class AgentReads {
     if (!project && !remote) return null;
     const ignored = this.store.ignoredProjectKeys();
     const repos = ignored.repos.filter(samePlatform);
-    if (local ? ignoredRepo(cwd, repos) : repos.some(repo => repoContainsPath(repo, cwd, platform))) return null;
+    if (local ? ignoredRepo(cwd, repos) : repos.some(repo => repoContainsPath(repo, cwd, platform, undefined, probe))) return null;
     return project ?? (remote && !ignored.remotes?.includes(remote) ? projectForRemote(remote, projects) : null);
   }
 
@@ -1191,9 +1192,11 @@ export class AgentReads {
     const tool = required(params,"tool",32);
     if (/\s/.test(tool)) throw new InputError("tool 无效");
     const args: Item = device ? { agent_device: device } : {};
+    if (this.mcpConnection) args.mcp_connection = this.mcpConnection;
     for (const key of keys) if (params.has(key)) {
       if (params.get(key)!.length > (key === "cwd" || key === "cursor" ? 4096 : 128)) throw new InputError(`${key} 过长`);
-      args[key] = params.get(key);
+      const value = params.get(key)!;
+      args[key] = this.mcpConnection ? redactString(value).text : value;
     }
     return { tool, args };
   }

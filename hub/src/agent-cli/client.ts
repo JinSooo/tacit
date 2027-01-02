@@ -31,7 +31,7 @@ function httpFailure(status: number) {
 // Recognize only these exact values and keep the response body out of the MCP result.
 const cursorErrors = new Set(["cursor 无效", "cursor 超出原文范围", "cursor 过长", "cursor 只用于原始记录续读", "cursor 需要 detail 或 evidence"]);
 
-function responseError(kind: string, status: number, body?: unknown, hasCursor = false, unavailable = status >= 500) {
+export function responseError(kind: string, status: number, body?: unknown, hasCursor = false, unavailable = status >= 500) {
   if (kind === "import" && (status === 429 || status === 400 && object(body)?.error === "import_busy"))
     return new AgentError("The local media queue is full. Retry this file once pending imports finish.");
   // A hub from before the tacit command knows none of these operations: its device protocol answers with this

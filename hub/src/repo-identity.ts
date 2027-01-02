@@ -69,13 +69,16 @@ function windowsDepth(absolute: string): number {
   return absolute.split(win32.sep).filter(Boolean).length;
 }
 
-export function repoContainsPath(repo: string, path: string, platform = process.platform, home = homedir()): boolean {
+export function repoContainsPath(repo: string, path: string, platform = process.platform, home = homedir(), probe = true): boolean {
   if (platform === "win32") {
     const root = windowsComparisonPath(absolutePath(repo, platform));
     const target = windowsComparisonPath(absolutePath(path, platform));
     const volume = win32.parse(root).root.toLowerCase();
     if (volume !== win32.parse(target).root.toLowerCase()) return false;
     const userHome = windowsComparisonPath(absolutePath(home, platform));
+    // HTTP clients supply paths from a different computer. Never expand a short
+    // name or open a network share on this host to compare those strings.
+    if (!probe) return root.toLowerCase() !== userHome.toLowerCase() && windowsPathContains(root, target);
     if (windowsDepth(root) === windowsDepth(userHome) && volume === win32.parse(userHome).root.toLowerCase()
       && repositoryPathKey(repo, platform) === repositoryPathKey(home, platform)) return false;
     return windowsPathContains(root, target) || windowsPathContains(repositoryPathKey(repo, platform), repositoryPathKey(path, platform));
@@ -85,10 +88,10 @@ export function repoContainsPath(repo: string, path: string, platform = process.
 }
 
 /** 按路径边界取最长别名，不能把 foo 和 foobar 当成同一仓库。 */
-export function projectForPath<T extends { keys: { repos: string[] } }>(path: string, projects: T[], platform = process.platform): T | null {
+export function projectForPath<T extends { keys: { repos: string[] } }>(path: string, projects: T[], platform = process.platform, probe = true): T | null {
   const absolute = absolutePath(path, platform);
   return projects.flatMap(project => project.keys.repos.flatMap(repo => {
-    if (!repoContainsPath(repo, absolute, platform)) return [];
+    if (!repoContainsPath(repo, absolute, platform, undefined, probe)) return [];
     const root = absolutePath(repo, platform);
     // 长短名的字符数不同，Windows 按目录层数选最具体的仓库。
     const length = platform === "win32" ? windowsDepth(windowsComparisonPath(root)) : repositoryPathKey(root, platform).length;

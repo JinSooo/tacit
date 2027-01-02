@@ -5,6 +5,7 @@ import { basename, dirname, join } from "node:path";
 import { isSafeWindowsChild, replaceFile, removeFile, syncDirectory } from "./file-operations.ts";
 
 export const restoreDirectory = ".history-restore";
+export const mcpAccessFile = "mcp-access.enc";
 const discardedRestorePrefix = restoreDirectory + "-discard-";
 const discardedRestorePattern = /^\.history-restore-discard-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const restoreInstallFile = /^(?:history\.db|hub\.json|models\.json)$/;
@@ -166,6 +167,9 @@ export function finishHistoryRestore(directory: string): void {
   if (!state) return;
   if (!plainDirectory(directory, restoreDirectory)) throw new Error("unsafe history restore directory");
   if (!lstatSync(join(pending, "history.db"), { throwIfNoEntry: false })) {
+    // Restore retains the destination's local identity. Its old HTTP grants
+    // must not authorize the newly installed library, including after a crash.
+    removeFile(join(directory, mcpAccessFile), { force: true });
     for (const name of ["hub.json", "models.json"]) {
       const file = join(pending, name);
       const stat = lstatSync(file, { throwIfNoEntry: false });

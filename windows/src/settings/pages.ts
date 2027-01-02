@@ -28,6 +28,7 @@ export type AiPage =
   | "modelTask"
   | "schedule"
   | "agentTool"
+  | "mcpAccess"
   | "agentInstructions";
 /** `id` says what the page is about: a source, an AI tool, a summary task, a device. */
 export interface Subpage {

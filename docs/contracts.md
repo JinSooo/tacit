@@ -525,6 +525,19 @@ Mac 和 Windows 简约档只画所选本地自然日内的在场部分。时长�
 - `search` 可单用或组合 `media=image|audio|video`，关键词可匹配标签。标签单独保存，不能当作引文。公开记录 `get` 的 `item.media` 含原件可用性、识别状态、类型、设备、来源、标签和关联，`detail`、`evidence` 附本页 `cues`，毫秒从原件起点算。正文仍按 Unicode 码点续读，识别文字更新后旧游标返回 409。共同词句 `matches` 只来自同一视频中相距 15 秒以内的最近实测画面与语音，或明确关联且可读的发言。同距取早，内部重复采样时间不展开到正文或工具返回的 `cues`。重试时分别更新识字与转写，解码失败的一路保留上次已有结果。项目内查询仅依据明确的项目关联。普通资料不进自动整理，私密资料对 AI 不可见。
 - 本机管理员 `GET /v1/media/<id>` 查资料与关联，`GET|HEAD .../original` 支持 Range，`POST .../retry` 重试识别，`DELETE /v1/media/<id>` 删除资料。Windows 播放器通过 `POST .../play` 获取单文件只读地址，空闲 5 分钟或 `DELETE .../play` 后失效。Agent 无权获取原件、播放地址、重试或删除。
 
+#### 4.6.1 可复制的 MCP 地址
+
+- 仅 Mac、Windows 使用本机后台时可管理，桌面请求固定到当前 `backend_generation`，原生层剥去该字段。管理接口不走设备协议，也不接受 AI 令牌、地址密钥或带 Origin 的请求。创建第一把密钥才在 `127.0.0.1` 上分配独立端口，重启沿用。端口占用、配置不可读时不另找端口，不影响原有采集或 stdio。
+- `mcp-access.enc` 是独立于数据库和备份的本机文件。用本机管理令牌派生的专用子密钥封装后台代次、端口和授权列表。每把密钥使用独立随机值，保存 SHA-256 校验值、随机编号、名称和创建时间。不同后台代次之间不继承。桌面恢复以替换历史库为提交点，提交后清除目标机原有 MCP 授权，中断恢复时同样处理。提交前失败保留原授权。
+- 同一数据目录只由持有 `.mcp-owner` 独占锁的后台提供 MCP 和管理授权，其他后台的 MCP 管理请求返回 409 `mcp_in_use`。启动时本机绑定尚未生效的后台等到本机管理请求再尝试加载，不接受其他代次的授权。
+- 密钥文件替换前失败返回 500 `mcp_save_failed`。替换后未能确认持久化时，创建操作尝试写回原授权，撤回成功可重新创建。若新授权仍在，返回 500 `mcp_created_unconfirmed`，不交付密钥。撤销已生效时仍拒绝旧密钥，返回 500 `mcp_revoked_unconfirmed` 并提示重启后核对。管理与 MCP 响应均使用 `Cache-Control: no-store`。
+- 专用端口只接受 `/mcp`，无查询串。每个请求都带 `Authorization: Bearer <密钥>`。限定 Host，拒绝浏览器 Origin 和 Funnel 转发。内置共享按需在同一端口启用 Tailscale 私网 HTTPS，检查转发域名和代理目标。转发随后台进程结束。也可自行用 SSH 在客户端回环地址上转发同一端口。
+- 只有主动开启并核验成功后，才将 `shareHost`（设备域名和端口）写入同一个 `mcp-access.enc`。旧文件缺少字段时不恢复共享。重启或转发中断后只为原后台代次、原域名和原端口恢复，连接暂不可用时有限重试。改名或切换私网返回 `share_host_changed`，须先停止再开启。停止时取消进行中的恢复，撤销最后一把密钥时同时清除 `shareHost`。保存开启失败时停止转发并返回 500 `share_save_failed`，无法确认已取消自动恢复则返回 500 `share_stop_unconfirmed`。
+- [Streamable HTTP](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports) 使用 POST 和 JSON 响应，通知返回 202，GET 返回 405。支持 2025-03-26、2025-06-18、2025-11-25 的初始化会话。仅 [2025-03-26](https://modelcontextprotocol.io/specification/2025-03-26/basic#batching) 完成握手后接受批量请求，一批 1–32 条，按顺序执行，通知不产生回复，`initialize` 必须单独发送。每个会话只属于签发时的密钥，闲置 30 分钟失效，DELETE 结束会话。每把密钥最多保留 16 个会话，满后淘汰该密钥最久未用的会话。
+- [2026-07-28 无会话请求](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/streamable-http) 校验版本、方法与名称头。`server/discover`、`tools/list`、`prompts/list` 按[协议](https://modelcontextprotocol.io/specification/2026-07-28/schema#discoverresult)返回 `ttlMs: 0` 和 `cacheScope: "private"`。只记逐次审计和授权编号，无会话 ID。
+- HTTP 搜索和时间线在新会话或重连后需先用 `project` 选项目，或传入绝对目录 `cwd`。同一会话可继续沿用该目录，无会话版每次都要传。单次跨项目查询显式传 `scope="all"`，不传目录。引用页码跨握手连续分配。本机 stdio 规则不变。
+- 仅开放 `project`、`now`、`get`、`search`、`timeline` 和已有的六个提示。与本机查询共用可见性、引用、分页与审计，`args.mcp_connection` 只记授权编号。以客户端提供的绝对目录匹配已登记的项目，不启动 Git 或探测服务机文件。没有本机命令、追加、文件导入或设置权限。
+
 ### 4.7 线程归属、生命周期与迁移（`user_version` 4）
 
 - **迁移**：所有版本升级在一个 `BEGIN IMMEDIATE` 事务里做，拿到写锁后重新读 `user_version` 再决定执行哪几步。hub 和提炼进程同时打开旧库时，后到的那个等锁，读到新版本后什么都不做。

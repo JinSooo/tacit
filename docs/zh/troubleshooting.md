@@ -1,4 +1,4 @@
-<!-- source: docs/troubleshooting.md @ 6aec9038614ab3d63329a9b0f68b1be47a2eedfe -->
+<!-- source: docs/troubleshooting.md @ a6ace0a47764fb002391c92865606620cedf3a69 -->
 
 [English](../troubleshooting.md) | 简体中文
 
@@ -45,6 +45,12 @@ Mac 和 Windows 的时间线加载、整理或转写出错时，点出错行旁�
 先核对两台电脑连的是不是同一个中枢。断网时只能搜到已下载的文字和本机待发记录。私密原文、屏幕和浏览器的正文需要在线查看。恢复直连后会继续补齐历史。Windows 切到别的中枢前，要先等当前后台确认收到了待发记录。
 
 如果改写或删除时提示更新，电脑和中枢都要升级。若记录已经被改过，重新打开最新版本，对照自己的草稿再决定是否提交。想把共享库搬到另一台电脑，按[中枢交接步骤](server-deployment.md#在两台电脑之间交接共享中枢)操作。
+
+## 其他设备连不上 MCP
+
+1. 在保存记录的电脑上打开 **设置 › AI › MCP 服务地址**。确认有有效密钥，「其他设备」下能看到 HTTPS 地址。两端都要接入同一 Tailscale 私网并允许互访。服务端请使用 Tailscale 1.52 或更高版本，并在私网里启用 HTTPS。
+2. 在另一台设备的 MCP 客户端里选择 Streamable HTTP，填写完整的 HTTPS 地址和 Bearer 密钥。本机地址只适用于同一台电脑或 SSH 转发。浏览器打开地址不能验证 MCP 连接。若收到 401，请检查密钥是否填对或已撤销。
+3. 如果使用代理时连接被重置，请在访问设备上核对域名解析。Windows 可在 PowerShell 运行 `Resolve-DnsName orchard.example.ts.net -Type A`，把示例域名换成地址中的设备域名，不含端口和路径。将结果与 Tailscale 列出的目标设备地址对照。若得到代理的虚拟地址，让代理或系统仅将当前私网域名（示例为 `.example.ts.net`）交给 [Tailscale MagicDNS](https://tailscale.com/docs/reference/faq/dns-resolv-conf) 解析。Windows 支持[按域名设置解析规则](https://learn.microsoft.com/windows-server/networking/dns/name-resolution-policy-table)。保留原 HTTPS 域名和证书校验。无法调整代理时，可使用[SSH 转发](ai-tools-and-models.md#用服务地址连接本机或其他设备)。
 
 ## AI 搜索漏了一条原文
 
