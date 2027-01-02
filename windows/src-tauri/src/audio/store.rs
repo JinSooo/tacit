@@ -22,6 +22,8 @@ use std::fs;
 use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
 
+pub(crate) mod voices;
+
 pub const KEY_FILE: &str = "audio-key.dpapi";
 const DOC_HEADER: &[u8] = b"RAAE1";
 const NONCE: usize = 12;
@@ -279,10 +281,14 @@ pub(crate) fn replace_existing_atomic(tmp: &Path, dst: &Path) -> std::io::Result
 /// was removed before or during the write, opening the temp file or replacing the target fails with
 /// `NotFound` without bringing the deleted directory back.
 fn atomic_write_in_existing_dir(path: &Path, data: &[u8]) -> std::io::Result<()> {
-    use std::io::Write;
     let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("file");
     let suffix: u64 = rand::random();
     let tmp = path.with_file_name(format!(".{file_name}.{suffix:016x}.tmp"));
+    write_with_temporary_file(path, tmp, data)
+}
+
+fn write_with_temporary_file(path: &Path, tmp: PathBuf, data: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
     let write_res = (|| -> std::io::Result<()> {
         let mut file = fs::OpenOptions::new().write(true).create_new(true).open(&tmp)?;
         file.write_all(data)?;
@@ -864,8 +870,10 @@ impl AudioStore {
         }
         deleted.retain(|id| !still_open.contains(id));
         for id in deleting {
-            if !still_open.contains(id) && !deleted.contains(id) {
-                deleted.push(id.clone());
+            if !still_open.contains(id) {
+                // Deleting the record must also work after automatic audio expiry.
+                self.forget_voices(id)?;
+                if !deleted.contains(id) { deleted.push(id.clone()); }
             }
         }
         Ok(deleted)

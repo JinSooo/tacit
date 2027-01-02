@@ -7,6 +7,7 @@ import top.jinso.tacit.i18n.UiStrings
 internal object SettingsRoutes {
     const val MAC = "settings.mac"
     const val SPEECH = "settings.speech"
+    const val VOICES = "settings.saved-voices"
     const val SUMMARY = "settings.summary"
     const val RETENTION = "settings.retention"
     const val CLOUD_BACKUP = "settings.phone-cloud-backup"
@@ -18,6 +19,7 @@ internal object SettingsRoutes {
     fun title(route: String?, strings: UiStrings, connectedComputer: String? = null): String? = when (route) {
         MAC -> connectedComputer ?: strings.text(R.string.connect_mac)
         SPEECH -> strings.text(R.string.speech_transcription)
+        VOICES -> strings.text(R.string.saved_voices)
         SUMMARY -> strings.text(R.string.ai_summaries)
         RETENTION -> strings.text(R.string.audio_retention)
         CLOUD_BACKUP -> strings.text(R.string.cloud_backup)

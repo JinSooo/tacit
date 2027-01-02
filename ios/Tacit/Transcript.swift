@@ -336,7 +336,8 @@ extension Library {
 
   // One isolated write updates the sealed row before publishing it to search and
   // reading. Removing a whole line also removes its edits from this row.
-  func editTranscript(talk id: UUID, version: TranscriptLineVersion, change: TranscriptEdit) throws {
+  func editTranscript(talk id: UUID, version: TranscriptLineVersion, change: TranscriptEdit,
+                      remembering example: VoiceExample? = nil) throws {
     guard let i = talks.firstIndex(where: { $0.id == id }) else { throw LocalError.changed }
     var talk = talks[i]
     try SegmentLedger.requireUnlocked(Set(talk.lines.map(\.id)), vault: vault)
@@ -367,6 +368,15 @@ extension Library {
             talk.effectiveSpeaker(for: line).isSameParticipant(as: speaker),
             TranscriptLineVersion.exact(talk.speakerNames?[participant], before) else { throw LocalError.changed }
       guard let name = TranscriptEdit.validName(input) else { throw TranscriptEditError.invalidName }
+      if let example {
+        try remember(example, name: name, talk: &talk, line: line)
+        if name == before {
+          // Teaching a previously named voice must not invalidate the summary.
+          try vault.put(talk, talk.key)
+          talks[i] = talk
+          return
+        }
+      }
       var names = talk.speakerNames ?? [:]
       names[participant] = name.isEmpty ? nil : name
       talk.speakerNames = names.isEmpty ? nil : names

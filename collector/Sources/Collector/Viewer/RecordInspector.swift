@@ -1367,7 +1367,7 @@ struct ConversationBody: View {
                                                       cancel: { self.lineEdit = nil })))
     } else if let nameEdit, nameEdit.binding == store.api.currentBinding,
               let row = rows.firstIndex(where: { $0.record.id == nameEdit.root && $0.index == nameEdit.index }) {
-      .init(row: row, height: 68 + (nameEdit.error == nil ? 0 : 18), view: AnyView(aliasEditor(nameEdit)))
+      .init(row: row, height: nameEdit.editorHeight, view: AnyView(aliasEditor(nameEdit)))
     } else { nil }
     var view = ConversationOriginalText(text: original, highlights: rawHighlightRows.sorted().compactMap { ranges[$0] },
                                     reference: originalView,
@@ -1441,17 +1441,42 @@ struct ConversationBody: View {
   }
 
   private func aliasEditor(_ edit: ConversationAliasEdit) -> some View {
-    ConversationAliasEditor(edit: edit, save: { Task { await saveAlias(edit) } }, cancel: { nameEdit = nil })
+    ConversationAliasEditor(edit: edit, store: store,
+      eligible: record.source == "mac.audio" && record.sensitivity != "private" && !record.syncPreview,
+      save: { Task { await saveAlias(edit) } },
+      cancel: {
+        nameEdit = nil
+        if edit.wroteName { onLineSaved() }
+      })
+      .onAppear { playback.stop() }
   }
 
   @MainActor private func saveAlias(_ edit: ConversationAliasEdit) async {
-    guard edit.canSave, edit.binding == store.api.currentBinding, let payload = edit.payload() else { return }
+    guard edit.canSave, nameEdit === edit, edit.binding == store.api.currentBinding, store.canManageBackend,
+          let name = edit.name else { return }
+    let teaching = edit.wantsVoice
     edit.busy = true
     edit.error = nil
     defer { edit.busy = false }
     do {
-      try await store.api.saveParticipantAlias(payload, root: edit.root, on: edit.binding)
-      store.editHints.recordCompletion(.conversation)
+      if edit.needsName, let payload = edit.payload() {
+        try await store.api.saveParticipantAlias(payload, root: edit.root, on: edit.binding)
+        edit.nameSaved()
+        store.editHints.recordCompletion(.conversation)
+      }
+      guard nameEdit === edit, edit.binding == store.api.currentBinding else { return }
+      if teaching {
+        do {
+          guard let target = edit.target, let library = FamiliarVoiceLibrary(store: store, route: edit.binding,
+            active: { nameEdit === edit }) else { throw CancellationError() }
+          try await library.remember(target, name: name)
+        } catch {
+          edit.error = L10n.text(zh: "名字已保存，但没有记住声音。可再次保存或取消。",
+                                 en: "Name saved. The voice couldn’t be saved. Try saving again or cancel.")
+          return
+        }
+      }
+      guard nameEdit === edit else { return }
       nameEdit = nil
       onLineSaved()
     } catch let error as HubError where error.status == 409 {

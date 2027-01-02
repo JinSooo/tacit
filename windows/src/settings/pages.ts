@@ -15,6 +15,7 @@ export type DataPage =
   | "screenSources"
   | "catchUp"
   | "audioRetention"
+  | "savedVoices"
   | "transcription"
   | "audit"
   | "privacyRules"

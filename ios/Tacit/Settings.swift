@@ -131,6 +131,9 @@ struct SettingsPage: View {
         NavigationLink { CloudSpeechPage() } label: {
           PreferenceLabel(words("转写方式", "Transcription service"), "waveform")
         }
+        NavigationLink { RememberedVoicesPage() } label: {
+          PreferenceLabel(words("熟人声纹", "Saved voices"), "person.wave.2")
+        }
         if phone.book.confirmed {
           Button(words("撤销“我”的声音确认…", "Forget my voice…")) { forget = true }
             .foregroundStyle(Paper.warning)
@@ -335,8 +338,8 @@ struct RetentionPage: View {
           if !text.isEmpty || days != 0 { days = Int(text).flatMap { (1...36500).contains($0) ? $0 : nil } ?? -1 }
         }
       } footer: {
-        PreferenceNote(words("原声到期后清除，已保存的文字会保留。快到期的未转写录音可单独多留 7 天。已延期的片段按较晚的日期清除。",
-                             "Saved text remains when audio expires. You can keep untranscribed audio 7 more days when it’s about to expire. For extended clips, the later date applies."))
+        PreferenceNote(words("原声到期后清除，已保存的文字和主动记住的熟人声纹会保留。快到期的未转写录音可单独多留 7 天。已延期的片段按较晚的日期清除。",
+                             "Saved text and voices you chose to remember remain when audio expires. You can keep untranscribed audio 7 more days when it’s about to expire. For extended clips, the later date applies."))
       }
       if days >= 0 && days != phone.book.days {
         Button(words("保存", "Save")) {
@@ -366,9 +369,11 @@ struct RetentionPage: View {
       let deleted = total == 1 ? "1 audio clip will be deleted." : "\(total) audio clips will be deleted."
       if pending > 0 {
         let warning = pending == 1 ? "1 has no saved transcript." : "\(pending) have no saved transcript."
-        SwiftUI.Text(words("会删除 \(total) 段原声，其中 \(pending) 段还没有保存文字。", "\(deleted) \(warning)"))
+        SwiftUI.Text(words("会删除 \(total) 段原声，其中 \(pending) 段还没有保存文字。主动记住的熟人声纹会保留。",
+                           "\(deleted) \(warning) Voices you chose to remember will stay."))
       } else {
-        SwiftUI.Text(words("会删除 \(total) 段原声，已保存的文字会保留。", "\(deleted) Saved transcripts will remain."))
+        SwiftUI.Text(words("会删除 \(total) 段原声，已保存的文字和主动记住的熟人声纹会保留。",
+                           "\(deleted) Transcripts and voices you chose to remember will stay."))
       }
     }
   }

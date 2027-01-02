@@ -229,3 +229,24 @@ fn interrupted_cut_recovers() {
         assert_replacement(&reopened, &meta, &before);
     }
 }
+
+#[test]
+fn familiar_voice_is_revoked_on_switch_but_survives_abort() {
+    for abort in [false, true] {
+        let tmp = tempfile::tempdir().unwrap();
+        let (store, meta) = setup(tmp.path());
+        let row = crate::audio::store::voices::SavedVoice {
+            id: crate::audio::logic::ulid(), reference: meta.id.clone(), device: "synthetic".into(),
+            participant: "1".into(), name: "小满".into(), start: meta.t_start.clone(), anchor: 0,
+            seconds: 6, vector: vec![0.25; 512],
+        };
+        store.remember_voice(&meta, row).unwrap();
+        let mut cut = Cut::prepare(&store, &meta, OP, CUT, &mut || {}).unwrap();
+        if abort {
+            cut.abort(&store, &meta).unwrap();
+        } else {
+            cut.switch(&store, &meta, &mut || {}).unwrap();
+        }
+        assert_eq!(store.saved_voices().unwrap().is_empty(), !abort);
+    }
+}

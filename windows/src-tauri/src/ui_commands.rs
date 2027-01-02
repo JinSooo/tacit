@@ -506,6 +506,15 @@ pub(crate) async fn dispatch(
             )
             .await?,
         ),
+        "voice_review" | "voice_remember" | "voice_forget" | "voice_rename" | "remembered_voices"
+            if window.label() == crate::window::WINDOW_LABEL => {
+            use crate::audio::playback::voices::{run, Response};
+            match run(app.state(), name, args, || !crate::capture::is_session_locked()
+                && window.is_visible().unwrap_or(false) && !window.is_minimized().unwrap_or(true)).await? {
+                Response::Json(value) => Ok(value),
+                Response::Audio(_) => Err("invalid_voice".into()),
+            }
+        }
         "conversation_audio_available" => reply(
             crate::audio::playback::conversation_audio_available(
                 app.state(),
@@ -515,9 +524,15 @@ pub(crate) async fn dispatch(
             )
             .await?,
         ),
-        "conversation_audio_range" | "audio_recovery_play" | "voice_sample_play" => {
+        "conversation_audio_range" | "audio_recovery_play" | "voice_sample_play" | "voice_example_play" => {
             let session = playback.ok_or("playback_unavailable")?;
-            let (bytes, mime) = if name == "conversation_audio_range" {
+            let (bytes, mime) = if name == "voice_example_play" {
+                use crate::audio::playback::voices::{run, Response};
+                let Response::Audio(wav) = run(app.state(), name, args, || window.label() == crate::window::WINDOW_LABEL
+                    && !crate::capture::is_session_locked() && window.is_visible().unwrap_or(false)
+                    && !window.is_minimized().unwrap_or(true)).await? else { return Err("invalid_voice".into()) };
+                (wav, "audio/wav".to_string())
+            } else if name == "conversation_audio_range" {
                 let wav = crate::audio::playback::conversation_audio_range(
                     app.state(),
                     arg(&mut args, "id")?,

@@ -1,6 +1,7 @@
 import { signal } from "nsh";
 import { api } from "../api";
 import { audioWords } from "../audioWords";
+import { SavedVoicesSetting } from "../record/FamiliarVoices";
 import { audioInterruption, interruptionIntervals } from "../captureStatus";
 import { lang as language, ready, status, t as l } from "../session";
 import { Button, Choose, Failure, Group, Hint, Setting, confirm } from "../ui/Controls";
@@ -84,6 +85,7 @@ export function AudioDetail(p: { paused: boolean }) {
           title={transcriptionTitle(lang)}
           value={transcription.value() ? modeLabel(lang, transcription.value()!.settings.mode) : undefined}
         />
+        <SavedVoicesSetting />
       </Group>
       <Group rows hint={scheduled() ? w.scheduled : undefined}>
         <Link

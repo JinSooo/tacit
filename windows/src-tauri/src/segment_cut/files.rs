@@ -282,6 +282,9 @@ impl Cut {
             flush_directory(&dir)?;
             checkpoint();
         }
+        // A committed cut replaces the original root. The replacement records
+        // cannot inherit the original speaker's voiceprint.
+        store.forget_voices(&meta.id)?;
         self.phase = Phase::Switched;
         self.save(store, meta)?;
         checkpoint();

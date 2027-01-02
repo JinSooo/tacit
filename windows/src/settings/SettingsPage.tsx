@@ -10,6 +10,7 @@ import { Advanced } from "./Advanced";
 import { AgentInstructions, AgentTool } from "./AgentTools";
 import { Ai } from "./Ai";
 import { AudioRetention } from "./AudioRetention";
+import { SavedVoices, savedVoicesTitle } from "../record/FamiliarVoices";
 import { AuditPage } from "./Audit";
 import { BackupPage } from "./AutomaticBackup";
 import { Backend } from "./Backend";
@@ -46,6 +47,7 @@ const pages: Record<Subpage["page"], Definition> = {
   catchUp: { title: () => t("补录与整理历史", "Import and summarize history"), Page: CatchUp },
   transcription: { title: () => transcriptionTitle(lang()), Page: Transcription },
   audioRetention: { title: () => t("原始音频保留", "Keep original audio"), Page: AudioRetention },
+  savedVoices: { title: savedVoicesTitle, Page: () => <SavedVoices /> },
   audit: { title: () => t("AI 读过什么", "What AI has read"), Page: AuditPage, remote: true },
   privacyRules: { title: () => t("密码和私密内容", "Passwords and private content"), Page: PrivacyRules },
   fullBackup: { title: () => t("数据库备份与验证", "Database backup and verification"), Page: FullBackup },

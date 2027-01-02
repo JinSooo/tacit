@@ -33,6 +33,7 @@ struct TranscriptEditor: View {
   let request: TranscriptEditorRequest
   @State private var draft = ""
   @State private var previousName: String?
+  @State private var example: VoiceExample?
   @State private var saving = false
   @State private var error: String?
 
@@ -69,9 +70,10 @@ struct TranscriptEditor: View {
                 }
               }
             }
-          case .name(_, let speaker):
+          case .name(let line, let speaker):
             TextField(speaker.label, text: $draft)
               .autocorrectionDisabled().textInputAutocapitalization(.words)
+            VoiceEditorOptions(talk: talk, line: line, draft: $draft, example: $example)
             if previousName != nil {
               Button(words("恢复说话人编号", "Restore speaker number")) { save(.name(speaker, before: previousName, input: "")) }
             }
@@ -112,7 +114,8 @@ struct TranscriptEditor: View {
           .disabled(saving || TranscriptLineVersion.exact(TranscriptEdit.validText(draft), line.effectiveText))
       case .speaker: EmptyView()
       case .name(_, let speaker):
-        Button(words("保存", "Save")) { save(.name(speaker, before: previousName, input: draft)) }.disabled(saving)
+        Button(words("保存", "Save")) { save(.name(speaker, before: previousName, input: draft)) }
+          .disabled(saving || (example == nil && TranscriptEdit.validName(draft) == (previousName ?? "")))
       case .restoreText:
         Button(words("恢复", "Restore")) { save(.text(nil)) }.disabled(saving)
       }
@@ -126,7 +129,13 @@ struct TranscriptEditor: View {
     Task {
       defer { saving = false }
       do {
-        try await library.editTranscript(talk: talkID, version: TranscriptLineVersion(line: request.line), change: change)
+        var selection: VoiceExample?
+        if case .name(_, _, let name) = change, !name.isEmpty, let example {
+          selection = example
+          try await library.prepareVoiceComparison()
+        }
+        try await library.editTranscript(talk: talkID, version: TranscriptLineVersion(line: request.line), change: change,
+                                         remembering: selection)
         await phone.refresh()
         dismiss()
       } catch TranscriptEditError.invalidText {
@@ -136,6 +145,8 @@ struct TranscriptEditor: View {
       } catch LocalError.changed {
         error = words("这句已变化。请关闭编辑并重新打开。", "This sentence changed. Close the editor and reopen it.")
         await phone.refresh()
+      } catch where example != nil {
+        self.error = words("没有保存，取消记住声音后可以只保存名字。", "Nothing saved. Turn off Remember to save only the name.")
       } catch {
         self.error = words("保存失败，请检查本机存储空间后重试。", "Couldn’t save. Check available storage and try again.")
       }

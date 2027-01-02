@@ -43,7 +43,7 @@ enum SettingsGroup: String, CaseIterable, Identifiable {
 
 /// 设置里点进去的下一级页面。
 enum SettingsSubpage: Hashable {
-  case models, screenSources, backup, privacyRules, audioRetention, transcription, catchUp, spaceCleanup, fullBackup, backend, audit
+  case models, screenSources, backup, privacyRules, audioRetention, transcription, savedVoices, catchUp, spaceCleanup, fullBackup, backend, audit
   case changeModel, modelTask(String), schedule
 
   var title: String {
@@ -55,6 +55,7 @@ enum SettingsSubpage: Hashable {
     case .privacyRules: return L10n.Settings.passwordsAndPrivateContent
     case .audioRetention: return L10n.Settings.keepOriginalAudio
     case .transcription: return TranscriptionSettingsView.title
+    case .savedVoices: return VoiceDirectory.title
     case .catchUp: return L10n.Settings.catchUp
     case .spaceCleanup: return L10n.Settings.spaceCleanup
     case .fullBackup: return L10n.Settings.fullBackupAndVerification
@@ -123,6 +124,7 @@ struct SettingsSubpageView: View {
     case .screenSources: ScreenSourcesSettingsView()
     case .backup: BackupSettingsView()
     case .privacyRules: PrivacyRulesView()
+    case .savedVoices: VoiceDirectory(store: store)
     case .audioRetention: SettingsForm { AudioRetentionSettings() }.tint(accent)
     case .transcription:
       if let app = store.controls as? AppDelegate {
@@ -589,6 +591,7 @@ struct PrivacySettingsView: View {
         AudioRetentionLinkRow()
       }
       Section(L10n.text(zh: "访问与保护", en: "Access and protection")) {
+        VoiceDirectoryLink()
         SettingsLinkRow(title: L10n.Settings.whatAIHasRead, icon: "list-bullets") { store.path.append(.settings(.audit)) }
         SettingsLinkRow(title: L10n.Settings.passwordsAndPrivateContent, icon: "lock", subtitle: L10n.Settings.privateSearchNote) {
           store.path.append(.settings(.privacyRules))

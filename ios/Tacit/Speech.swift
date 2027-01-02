@@ -102,6 +102,7 @@ struct Detection {
 }
 
 protocol SpeechEngine: AnyObject {
+  func voiceEmbedding(_ samples: [Float]) throws -> [Float]
   func detect(_ samples: [Float], final: Bool) throws -> Detection
   func detectMedia(_ samples: [Float], final: Bool) throws -> Detection
   func detectPhone(_ samples: [Float], final: Bool) throws -> Detection
@@ -110,6 +111,7 @@ protocol SpeechEngine: AnyObject {
 }
 
 extension SpeechEngine {
+  func voiceEmbedding(_ samples: [Float]) throws -> [Float] { throw LocalError.speech }
   func detectMedia(_ samples: [Float], final: Bool) throws -> Detection {
     try detect(samples, final: final)
   }
@@ -132,6 +134,8 @@ extension SpeechEngine {
 }
 
 final class OfflineSpeech: SpeechEngine {
+  func voiceEmbedding(_ samples: [Float]) throws -> [Float] { try models.embedding(samples) }
+
   private static let frameSamples = 512
   private static let minSpeechSamples = PCM.rate / 2
   // Silero can put the start more than 600 ms into a Mandarin phrase.

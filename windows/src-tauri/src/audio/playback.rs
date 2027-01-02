@@ -9,6 +9,8 @@ use serde_json::{json, Value};
 use std::sync::Arc;
 use std::time::Duration;
 
+pub(crate) mod voices;
+
 #[derive(Clone, Copy, Deserialize)]
 pub(crate) struct Range {
     from: f64,
@@ -27,7 +29,7 @@ impl Range {
 fn masks(body: &str, start: &str) -> Option<Vec<f64>> {
     let start = DateTime::parse_from_rfc3339(start).ok()?;
     body.lines()
-        .filter(|line| line.contains("[已脱敏") || line.contains("[redacted"))
+        .filter(|line| line.contains("[已脱敏") || line.to_ascii_lowercase().contains("[redacted"))
         .map(|line| {
             let clock = line.trim_start().strip_prefix('[')?.split_once(']')?.0;
             let clock = NaiveTime::parse_from_str(clock, "%H:%M:%S").ok()?;
@@ -166,25 +168,23 @@ async fn live_record(
     if let Some(session) = state.remote.session().await {
         // Bypass the projection cache for an action that exposes original audio.
         let include_private = session.is_direct().await && session.role().await == "admin";
-        let reply = session
-            .send(
-                "records.get",
-                json!({ "ids": [id], "include_private": include_private }),
-                Duration::from_secs(8),
-            )
-            .await
-            .map_err(|_| "playback_unavailable")?;
-        return reply.body["records"]
-            .as_array()
-            .and_then(|rows| rows.first())
-            .cloned()
+        let request = json!({ "ids": [id], "include_private": include_private, "include_corrections": true });
+        let reply = crate::remote_ops::read_record_pages(request, |body| {
+            let session = &session;
+            async move {
+                let reply = session.send("records.get", body, Duration::from_secs(8))
+                    .await.map_err(|_| "playback_unavailable")?;
+                Ok(crate::hub_api::HubResponse { status: reply.status, body: reply.body })
+            }
+        }).await?;
+        return (reply.status == 200 && reply.body["id"] == id).then_some(reply.body)
             .ok_or_else(|| "playback_unavailable".into());
     }
     if state.remote.is_remote().await {
         return Err("playback_unavailable".into());
     }
     let reply = crate::hub_api::request(&state, reqwest::Method::GET, &format!("/v1/records/{id}"), None, None).await?;
-    (reply.status == 200)
+    (reply.status == 200 && reply.body["id"] == id)
         .then_some(reply.body)
         .ok_or_else(|| "playback_unavailable".into())
 }
@@ -210,6 +210,12 @@ async fn policy(state: &crate::AppState, device: &str) -> Result<Sync, String> {
             .map_err(|_| error)?
     };
     parse_sync(&value).map_err(|_| error.into())
+}
+
+async fn owner(state: &crate::AppState) -> bool {
+    if !state.remote.is_remote().await { return true; }
+    let Some(session) = state.remote.session().await else { return false };
+    !session.is_frozen().await && session.is_direct().await && session.role().await == "admin"
 }
 
 /// Opens the recording behind a transcript and hands it to `use_recording`, unless this computer does not have it.

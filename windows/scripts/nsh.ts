@@ -83,7 +83,7 @@ function artwork() {
     magnifying-glass clock-counter-clockwise folder folder-dashed caret-left caret-right caret-down caret-up
     arrow-left arrow-clockwise arrow-square-out arrows-out-simple check check-circle circle circle-dashed eye-slash
     dots-three x x-circle plus minus pencil-simple note-pencil copy share-network bookmark-simple list list-bullets
-    rows funnel-simple link info chat-circle microphone microphone-slash waveform play pause stop lock-key cloud
+    rows funnel-simple link info chat-circle microphone microphone-slash waveform user-sound play pause stop lock-key cloud
     database hard-drives desktop devices laptop device-mobile watch globe shield-check power sparkle terminal-window
     sun-dim timer file-text sliders-horizontal paper-plane-tilt wrench translate warning pause-circle play-circle
     broom arrow-circle-up plus-circle caret-up-down cpu clock-clockwise pulse book-open article mailbox

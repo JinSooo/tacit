@@ -235,8 +235,8 @@ function SpaceRow(p: { kind: LocalSpaceKind }) {
       >
         <Label>
           {t(
-            `将永久删除 ${size(chosen.bytes)} 的本机录音。已保存的文字会保留，删除后无法重新转写。`,
-            `This will permanently delete ${size(chosen.bytes)} of local audio. Saved transcripts will remain available. These recordings cannot be transcribed again.`,
+            `将永久删除 ${size(chosen.bytes)} 的本机录音，删除后无法重新转写。已保存的文字和主动记住的熟人声纹会保留。`,
+            `This will permanently delete ${size(chosen.bytes)} of local audio. These recordings cannot be transcribed again. Transcripts and voices you chose to remember will stay.`,
           )}
         </Label>
       </Modal>

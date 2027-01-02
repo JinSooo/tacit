@@ -24,15 +24,20 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import top.jinso.tacit.R
+import top.jinso.tacit.audio.VoiceSource
 import top.jinso.tacit.core.normalizeParticipantName
 import top.jinso.tacit.data.ConversationPointSource
 import top.jinso.tacit.ui.components.Caption
 
 internal data class ConversationAliasDraft(
     val source: ConversationPointSource, val expected: String?, val input: String, val original: String = input,
+    val teaching: VoiceSource? = null,
 ) {
     // An empty replacement clears an existing name. A blank new name must not invalidate a summary.
-    val canSave get() = normalizeParticipantName(input)?.let { it != original } == true
+    val canSave get() = normalizeParticipantName(input)?.let { it != original || (it.isNotEmpty() && teaching != null) } == true
+    fun withName(value: String) = copy(input = value, teaching = teaching?.takeIf {
+        normalizeParticipantName(input) == normalizeParticipantName(value)
+    })
 }
 
 @Composable

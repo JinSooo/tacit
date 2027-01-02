@@ -450,6 +450,7 @@ extension AudioStore {
       }
       if progress.phase == .purging {
         try verify(head, disk)
+        try forgetVoices(recording: disk.id)
         try purge(disk.manifest(head), disk)
         try verify(head, disk)
         try advance(.cleaned)

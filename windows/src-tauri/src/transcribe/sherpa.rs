@@ -496,7 +496,7 @@ impl Inference for SherpaInference {
 }
 
 impl LocalModels {
-    pub(super) fn embedding(&mut self, samples: &[f32]) -> Result<Vec<f32>, InferenceError> {
+    pub(crate) fn embedding(&mut self, samples: &[f32]) -> Result<Vec<f32>, InferenceError> {
         let extractor = self.speaker_model()?;
         let api = self.api()?;
         let (create, destroy, accept, finished, ready, compute, free) =

@@ -153,6 +153,7 @@ fn create(window: &Window) -> Result<(), String> {
             "conversation_audio_range"
             | "audio_recovery_play"
             | "voice_sample_play"
+            | "voice_example_play"
             | "control_playback" => {
                 let Some(id) = args["playback"].as_u64().filter(|_| !panel) else {
                     return call.reject("invalid_playback");

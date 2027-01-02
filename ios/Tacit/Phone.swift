@@ -37,6 +37,7 @@ final class Phone {
   @ObservationIgnored private var lastSweep = Date.distantPast
   @ObservationIgnored private var opening = false
   @ObservationIgnored private var audioRequest = UUID()
+  @ObservationIgnored private var voicePlayback: VoiceExample?
   @ObservationIgnored private var snapshotNumber = 0
   @ObservationIgnored private(set) var removalInProgress = false
   @ObservationIgnored private var deferUntil = Date.distantPast
@@ -128,6 +129,7 @@ final class Phone {
         book = updated
         if let id = selectedClip {
           let available = updated.talks.contains { talk in
+            if let voicePlayback { return talk.allows(voicePlayback, days: updated.days, now: .now) }
             guard talk.lines.contains(where: { $0.id == id && $0.canPlay }) else { return false }
             return playbackQueue?.availableIDs(in: talk).contains(id) ?? true
           }
@@ -392,6 +394,13 @@ final class Phone {
     fetchClip(id)
   }
 
+  func playVoice(_ source: VoiceExample, savedID: UUID? = nil) {
+    if selectedClip == source.anchor { stopPlayback(); return }
+    playbackQueue = nil
+    mic?.replacePlayback()
+    fetchClip(source.anchor, voice: source, savedID: savedID)
+  }
+
   // Only the intact original can follow a re-segmentation. Never jump
   // across a cut, replay an expired clip or substitute another recording.
   private func originalMemoIDs(for old: Conversation) -> [UUID]? {
@@ -426,8 +435,9 @@ final class Phone {
     return true
   }
 
-  private func fetchClip(_ id: UUID) {
+  private func fetchClip(_ id: UUID, voice: VoiceExample? = nil, savedID: UUID? = nil) {
     guard let library, let mic else { clearPlayback(); return }
+    voicePlayback = voice
     let memo = book.talks.first { talk in
       talk.pendingWatchAudio && talk.lines.contains { $0.id == id }
     }
@@ -446,7 +456,11 @@ final class Phone {
           await refresh()
           guard audioRequest == request else { return }
         }
-        samples = try await library.audio(id, forPlayback: true)
+        if let voice {
+          samples = try await library.voiceAudio(voice, savedID: savedID)
+        } else {
+          samples = try await library.audio(id, forPlayback: true)
+        }
       } catch {
         guard audioRequest == request else { return }
         stopPlayback()
@@ -476,6 +490,7 @@ final class Phone {
 
   private func clearPlayback() {
     audioRequest = UUID()
+    voicePlayback = nil
     loadingClip = nil
     playbackQueue = nil
     if library?.holdMemo(nil) == true { schedule() }

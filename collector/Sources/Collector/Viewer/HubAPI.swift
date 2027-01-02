@@ -247,6 +247,27 @@ final class HubAPI: @unchecked Sendable {
 
   func record(_ id: String) async throws -> RecordDetail { try await get(RecordDetail.self, "/v1/records/\(id)") }
 
+  /// Voice comparisons must see the complete, current original even when a
+  /// projection of the transcript is already on screen.
+  func voiceOriginal(_ id: String, on route: HubBinding.Route) async throws -> HistoryRecord {
+    guard AudioPolicy.validID(id) else { throw HubError.invalidBinding }
+    let operation = DeviceOperation("records.get", [
+      "ids": .array([.string(id)]), "include_corrections": .bool(true),
+      "include_private": .bool(false), "max_body_chars": .int(1_000_000)
+    ]) { reply in
+      guard reply.status == 200, let rows = reply.body["records"]?.arrayValue,
+            reply.body["next_cursor"] == .null, let root = rows.first?.objectValue,
+            rows.allSatisfy({ $0.objectValue?["id"] == .string(id) &&
+              ($0.objectValue?["corrections"]?.arrayValue?.isEmpty ?? true) }) else { throw HubError.invalidBinding }
+      return try JSONEncoder().encode(root)
+    }
+    let bytes = try await request("/v1/records/\(id)", device: operation, expectedBinding: route)
+    let detail = try HubJSON.decoder().decode(RecordDetail.self, from: bytes)
+    guard detail.record.id == id, detail.current.displayedVersion == id,
+          detail.record.source == "mac.audio", detail.record.sensitivity != "private" else { throw HubError.invalidBinding }
+    return detail.record
+  }
+
   struct ForwardedChatLink: Decodable {
     let chat: String
     let target: String

@@ -178,6 +178,11 @@ struct Conversation: Identifiable, Codable {
       // Never move a resumption or interruption onto a neighbouring phrase.
       if let watchHead, watchHead != lines.first?.id { resumedFromWatch = nil }
       if let watchTail, watchTail.line != lines.last?.id { watchInterruption = nil }
+      if let remembered, !remembered.isEmpty {
+        let retained = Set(lines.map(\.id))
+        let remaining = remembered.filter { $0.source.parts.allSatisfy { retained.contains($0.line) } }
+        if remaining.count != remembered.count { self.remembered = remaining.isEmpty ? nil : remaining }
+      }
     }
   }
   var speakers: [LocalSpeaker] = []
@@ -193,6 +198,9 @@ struct Conversation: Identifiable, Codable {
   var excludedFromSummary: Bool?
   var pinned: Bool?
   var speakerNames: [String: String]?
+  // Explicit examples belong to this sealed local row, never to the
+  // disposable diarization clusters or the sync / backup representation.
+  var remembered: [RememberedVoice]?
   var localAliasRevisions: [String: String]?
   var activityDescription: String?
   var resumedFromWatch: UUID? {
@@ -406,6 +414,7 @@ struct Conversation: Identifiable, Codable {
 
   func renderable() -> Conversation {
     var copy = self
+    copy.remembered = nil
     copy.discardDerivedVoices()
     return copy
   }

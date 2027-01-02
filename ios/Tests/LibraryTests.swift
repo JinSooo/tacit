@@ -13,6 +13,11 @@ final class SyntheticSpeech: SpeechEngine {
 
   init(_ value: String = "我们在蓝色会议室讨论 Paper 版本 3.2。") { self.value = value }
 
+  func voiceEmbedding(_ samples: [Float]) throws -> [Float] {
+    if fail { throw LocalError.speech }
+    return voice
+  }
+
   func detect(_ samples: [Float], final: Bool) throws -> Detection {
     if fail { throw LocalError.speech }
     let count = samples.count - (final ? 0 : holdSamples)
@@ -1686,6 +1691,31 @@ final class LibraryTests: XCTestCase {
     XCTAssertFalse(linked.canPlay)
     XCTAssertFalse(CloudSpeechSource(talk: merged, line: linked).permitsUpload)
     XCTAssertEqual(merged.transcript.count, 1)
+  }
+
+  func testNativeVoiceComparisonOnSyntheticMandarin() async throws {
+    let models = try OfflineSpeech(folder: XCTUnwrap(Bundle(for: Self.self).url(forResource: "Speech", withExtension: nil)))
+    var talks = [Conversation]()
+    for number in 1...2 {
+      // Different sentences, input rates, gain and participant numbers.
+      let samples = try syntheticVoice(number == 1 ? "test-voice" : "test-onset")
+      let speech = Array((samples + samples + samples).prefix(PCM.rate * 6))
+      XCTAssertEqual(speech.count, PCM.rate * 6)
+      let line = SpokenLine(id: UUID(), start: now.addingTimeInterval(-Double(number) * 1800), duration: 6,
+                            cluster: "test", number: number, originalText: "合成普通话")
+      let talk = Conversation(id: UUID(), session: UUID(), lines: [line], admitted: true)
+      try vault.put(talk, talk.key)
+      try vault.put(PCM(speech.map { $0 / Float(number) }), line.audioKey)
+      talks.append(talk)
+    }
+    let local = try Library(vault: vault) { models }
+    let line = talks[0].lines[0]
+    let review = try await local.reviewVoice(talk: talks[0].id, line: line)
+    let source = try XCTUnwrap(review?.source)
+    try await local.editTranscript(talk: talks[0].id, version: TranscriptLineVersion(line: line),
+      change: .name(talks[0].originalSpeaker(for: line), before: nil, input: "合成示例"), remembering: source)
+    let match = try await local.reviewVoice(talk: talks[1].id, line: talks[1].lines[0])
+    XCTAssertEqual(match?.match?.name, "合成示例")
   }
 
   func testNativeSpeechModelsOnSyntheticMandarin() async throws {

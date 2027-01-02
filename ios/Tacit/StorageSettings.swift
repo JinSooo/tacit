@@ -408,8 +408,8 @@ private struct StorageCleanupSettings: View {
       Button(words("删除原声", "Delete audio"), role: .destructive) { cleanup(approved) }
       Button(words("取消", "Cancel"), role: .cancel) {}
     } message: { approved in
-      SwiftUI.Text(words("最多移除 \(storageBytes(approved.bytes)) 原声，保留已保存的文字。此操作无法撤销。",
-                         "Removes up to \(storageBytes(approved.bytes)) of original audio and keeps saved text. This can’t be undone."))
+      SwiftUI.Text(words("最多移除 \(storageBytes(approved.bytes)) 原声，保留已保存的文字和主动记住的熟人声纹。此操作无法撤销。",
+                         "This permanently removes up to \(storageBytes(approved.bytes)) of audio. Transcripts and voices you chose to remember will stay."))
     }
   }
 

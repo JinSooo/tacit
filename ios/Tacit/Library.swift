@@ -378,6 +378,20 @@ actor Library {
 
   func releaseModels() { engine = nil }
 
+  // Never download a model or contact the transcription service to name a voice.
+  func prepareVoiceComparison() async throws {
+    if engine == nil && makeEngine == nil {
+      let local = try await installer.installed()
+      try Task.checkCancellation()
+      if engine == nil { engine = try OfflineSpeech(folder: local.directory, enableMusic: local.music) }
+    }
+  }
+
+  func voiceVector(_ clip: PCM) throws -> [Float] {
+    guard let vector = try FamiliarVoice.unit(speech().voiceEmbedding(clip.samples)) else { throw LocalError.speech }
+    return vector
+  }
+
   // Reuse the serialized native engine without entering the microphone's
   // download, identification, cloud transcription or publishing paths.
   func mediaSpeech(_ samples: [Float], final: Bool, startingAt frame: Int) async throws -> (Int, [MediaCue]) {

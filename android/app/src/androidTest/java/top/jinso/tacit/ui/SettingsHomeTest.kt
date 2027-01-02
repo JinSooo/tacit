@@ -46,10 +46,10 @@ class SettingsHomeTest {
         show { RecordingSettingsRows(state) { opened.add(it) } }
         fun checkRows() {
             opened.clear()
-            for (id in listOf(R.string.speech_transcription, R.string.ai_summaries, R.string.background_operation)) {
+            for (id in listOf(R.string.speech_transcription, R.string.ai_summaries, R.string.saved_voices, R.string.background_operation)) {
                 compose.onNodeWithText(strings.text(id)).assertIsDisplayed().performClick()
             }
-            assertEquals(listOf(SettingsRoutes.SPEECH, SettingsRoutes.SUMMARY, SettingsRoutes.BACKGROUND), opened)
+            assertEquals(listOf(SettingsRoutes.SPEECH, SettingsRoutes.SUMMARY, SettingsRoutes.VOICES, SettingsRoutes.BACKGROUND), opened)
         }
         checkRows()
         compose.onNodeWithText(strings.text(R.string.models_not_ready)).assertDoesNotExist()

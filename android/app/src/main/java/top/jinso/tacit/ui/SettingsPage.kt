@@ -181,6 +181,10 @@ internal fun SettingsPage(
                     when (shown.current) {
                         SettingsRoutes.MAC -> MacConnectionPage(app)
                         SettingsRoutes.SPEECH -> SpeechSettings(app, notify, resumed, offerUndo)
+                        SettingsRoutes.VOICES -> {
+                            val audio = remember(app) { AudioController(app) }
+                            SavedVoicesPage(audio, resumed, notify)
+                        }
                         SettingsRoutes.SUMMARY -> SummarySettings(app, notify, summary, ::retrySummary)
                         SettingsRoutes.RETENTION -> AudioStorageSettings(app, notify)
                         SettingsRoutes.CLOUD_BACKUP -> PhoneCloudSettings(app, notify)
@@ -267,6 +271,8 @@ internal fun RecordingSettingsRows(status: RecordingSettingsStatus, open: (Strin
         value = status.summaryModel.takeIf { status.summaryProblem == null },
         problem = status.summaryProblem != null, onClick = { open(SettingsRoutes.SUMMARY) },
         trailing = status.retrySummary?.let { retry -> { TextAction(strings.text(R.string.retry), retry) } })
+    GroupDivider(afterIcon = true)
+    SettingsRow(strings.text(R.string.saved_voices), icon = PhIcons.UserSound, onClick = { open(SettingsRoutes.VOICES) })
     GroupDivider(afterIcon = true)
     val problems = status.backgroundProblems
     SettingsRow(strings.text(R.string.background_operation), icon = PhIcons.Pulse,

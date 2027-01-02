@@ -436,6 +436,7 @@ private struct AudioSourceSettings: View {
       }
     }
     Section {
+      VoiceDirectoryLink()
       AudioRetentionLinkRow()
       // 会丢东西的操作单独放在最下面，只染胭脂色。
       SettingsRow(L10n.Settings.allOriginalAudio) {

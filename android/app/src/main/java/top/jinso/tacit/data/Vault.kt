@@ -20,6 +20,8 @@ import top.jinso.tacit.audio.AudioPurge
 import top.jinso.tacit.audio.AudioRecordDeletion
 import top.jinso.tacit.audio.PENDING_AUDIO_SEED
 import top.jinso.tacit.audio.PHONE_RELISTEN_ENABLED
+import top.jinso.tacit.audio.PreparedVoice
+import top.jinso.tacit.audio.VoiceEntry
 import top.jinso.tacit.audio.RelistenBatch
 import top.jinso.tacit.audio.TranscriptionSettings
 import top.jinso.tacit.core.*
@@ -183,6 +185,7 @@ class Vault internal constructor(
 
     private val localActivities by lazy { LocalActivityDescriptions(db) }
     private val conversationAliases by lazy { ConversationAliases(db) }
+    private val rememberedVoices by lazy { RememberedVoices(db) }
     private val recentOperations by lazy { RecentOperationStore(db) }
     // The rejected draft is durable in records. The receipt only bridges the gap until
     // the authenticated edit pull supplies the full body used by a subsequent save.
@@ -276,6 +279,7 @@ class Vault internal constructor(
                 BEGIN DELETE FROM phone_relisten WHERE root=OLD.id; END""")
             localActivities.create()
             conversationAliases.create()
+            rememberedVoices.create()
             db.execSQL("CREATE TABLE IF NOT EXISTS pending_activity_audio(id TEXT PRIMARY KEY, ref TEXT)")
             db.execSQL("CREATE TABLE IF NOT EXISTS pending_remote_audio(id TEXT PRIMARY KEY)")
             db.execSQL("CREATE TABLE IF NOT EXISTS pending_explicit_audio(ref TEXT PRIMARY KEY, cutoff INTEGER)")
@@ -888,19 +892,64 @@ class Vault internal constructor(
     @Synchronized internal fun summaryAliasRevisions(roots: Collection<String>): Map<String, List<String>> =
         summaryNames(roots).mapValues { (_, entry) -> entry.labels.values.map(ParticipantAlias::revision) }
 
+    @Synchronized internal fun voiceRecord(root: String): HistoryRecord? {
+        val row = get(root) ?: return null
+        if (row.corrects != null || row.source != "android.audio" || row.sensitivity != "normal" || row.redactions != 0 ||
+            latestCorrection(root) != null || !canCorrectConversationLine(root) ||
+            aliasRoots(participantScope(root)).any(::privateAliasRoot)) return null
+        return row
+    }
+
+    @Synchronized internal fun savedVoices(withVectors: Boolean = false, comparingTo: String? = null,
+        picking: Boolean = false): List<VoiceEntry> {
+        check(segmentJournal.status() == null)
+        val saved = rememberedVoices.read(withVectors)
+        if ((!picking && comparingTo == null) || saved.isEmpty()) return saved
+        // One Android conversation may have several 30-second History roots.
+        // Retain this root for the "already saved" state. Sibling roots are
+        // not independent examples, and private scenes stay out of suggestions.
+        val current = comparingTo?.let(::participantScope)
+        val eligible = mutableMapOf<String, Boolean>()
+        return saved.filter { voice ->
+            if (voice.root == comparingTo) return@filter true
+            val scope = participantScope(voice.root)
+            scope != current && eligible.getOrPut(scope) { aliasRoots(scope).none(::privateAliasRoot) }
+        }
+    }
+
+    @Synchronized internal fun editVoice(id: String, expected: String, replacement: String?) {
+        check(segmentJournal.status() == null)
+        if (replacement != null) require(replacement.isNotEmpty() && normalizeParticipantName(replacement) == replacement)
+        transaction { rememberedVoices.edit(id, expected, replacement) }
+        changes.value++
+    }
+
     @Synchronized internal fun setParticipantAlias(root: String, revision: String, line: Int, expected: String?,
-        input: String, sameScene: Set<String>) {
+        input: String, sameScene: Set<String>, teaching: PreparedVoice? = null) {
         val name = requireNotNull(normalizeParticipantName(input)).takeIf(String::isNotEmpty)
+        var nameChanged = true
         transaction {
             requireLocalActivityRecords(setOf(root))
             val current = latestCorrection(root) ?: checkNotNull(get(root))
             check(current.id == revision)
             val participant = checkNotNull(current.body.split('\n').getOrNull(line)?.let(::numberedParticipant))
             val scope = participantScope(root)
-            check(conversationAliases.forScope(scope)[participant]?.revision == expected)
+            val previous = conversationAliases.forScope(scope)[participant]
+            check(previous?.revision == expected)
             // Previously recorded pieces can still be proven by AudioLedger on this phone.
             val scopes = (sameScene + root).filter(::canCorrectConversationLine).map(::participantScope).toSet()
             val private = scopes.any { aliasRoots(it).any(::privateAliasRoot) }
+            if (teaching != null) {
+                val source = teaching.source
+                check(!private && revision == root && source.root == root && source.anchor == line &&
+                    source.participant == participant && voiceRecord(root) != null &&
+                    source.parts.isNotEmpty() && source.parts.all {
+                        it.clip.recordId == root && hasPlayableAudioTranscript(it.clip.clipId, root)
+                    })
+                rememberedVoices.remember(checkNotNull(name), teaching)
+                nameChanged = previous?.name != name
+                if (!nameChanged) return@transaction
+            }
             for (memberScope in scopes) {
                 val affected = aliasRoots(memberScope).filter { (_, version) -> aliasLine(version.body, participant) >= 0 }
                 if (affected.isEmpty()) continue
@@ -909,7 +958,7 @@ class Vault internal constructor(
             }
         }
         changes.value++
-        if (syncConnection().liveDestination() != null) onSendableChange()
+        if (nameChanged && syncConnection().liveDestination() != null) onSendableChange()
     }
 
     @Synchronized internal fun pendingParticipantAliases(destination: SyncDestination, limit: Int): List<AliasWrite> {

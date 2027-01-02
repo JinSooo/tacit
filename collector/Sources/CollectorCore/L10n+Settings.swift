@@ -15,7 +15,7 @@ public extension L10n {
     public static var savedOriginalAudio: String { L10n.text(zh: "已保存转写的本机原始音频", en: "Original audio with saved transcripts") }
     public static var checkSavedTranscripts: String { L10n.text(zh: "核对转写", en: "Check transcripts") }
     public static var confirmSavedAudioRemoval: String { L10n.text(zh: "删除这些本机录音？", en: "Delete these recordings from this Mac?") }
-    public static func savedAudioRemovalNote(_ size: String) -> String { L10n.text(zh: "将永久删除 \(size) 的本机录音。已保存的文字会保留，删除后无法重新转写。", en: "This will permanently delete \(size) of local audio. Saved transcripts will remain available. These recordings cannot be transcribed again.") }
+    public static func savedAudioRemovalNote(_ size: String) -> String { L10n.text(zh: "将永久删除 \(size) 的本机录音，删除后无法重新转写。已保存的文字和主动记住的熟人声纹会保留。", en: "This will permanently delete \(size) of local audio. These recordings cannot be transcribed again. Transcripts and voices you chose to remember will stay.") }
     public static var spaceCheckFailed: String { L10n.text(zh: "暂时无法核对可清理的文件。", en: "Can't check which files can be removed right now.") }
     public static var spaceCleanupFailed: String { L10n.text(zh: "清理没有完成，请重新核对后再试。", en: "Cleanup couldn't finish. Check again before retrying.") }
     public static var audioCleanupBusy: String { L10n.text(zh: "正在处理录音，请稍后再试。", en: "Tacit is processing recordings. Try again shortly.") }
@@ -148,7 +148,7 @@ public extension L10n {
     public static var confirmDeleteAudio: String { L10n.text(zh: "删除全部原始音频？", en: "Delete all original audio?") }
     public static var delete: String { L10n.text(zh: "删除", en: "Delete") }
     public static var cancel: String { L10n.text(zh: "取消", en: "Cancel") }
-    public static var deleteAudioNote: String { L10n.text(zh: "删除后不能恢复。转好的文字会保留，还没转成文字的对话会丢失；正在录的这一段不受影响。", en: "Deleting original audio permanently removes conversations that have yet to be transcribed. Transcripts and the current recording are kept.") }
+    public static var deleteAudioNote: String { L10n.text(zh: "原声无法恢复，未转写的对话会丢失。已保存的文字和主动记住的熟人声纹会保留。正在录的这一段不受影响。", en: "Untranscribed conversations will be lost permanently. Transcripts, voices you chose to remember and the current recording will stay.") }
     public static var audioDeletionScheduled: String { L10n.text(zh: "已安排删除，各设备下次同步时清掉原始音频。", en: "Devices will delete original audio the next time they sync.") }
 
     // MARK: - AI tools and setup checklist

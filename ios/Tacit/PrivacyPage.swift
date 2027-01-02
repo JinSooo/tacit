@@ -19,8 +19,8 @@ struct PrivacyPage: View {
         topic(words("这台 iPhone 上的记录", "Records on this iPhone")) {
           paragraph("Tacit 默认不录音。开始前请征得在场人员同意。允许麦克风并开启后，锁屏时也会录音。可在时间线停止，也可在系统设置中撤销麦克风权限。",
                     "Recording starts off. Obtain consent from everyone present. After you allow the microphone and start recording, Tacit can keep recording with the screen locked. Stop on the timeline or revoke access in Settings.")
-          paragraph("录音、文字和用于辨认说话人的声音特征加密保存在本机。可以在设置中撤销声音确认。扫码配对才需要相机，导入微信记录只读取你选择的文件。",
-                    "Audio, text and voice features for identifying speakers are encrypted on this iPhone. You can forget your voice in Settings. The camera is used to scan pairing codes. WeChat import reads only files you select.")
+          paragraph("录音、文字和用于辨认说话人的声音特征加密保存在本机。可以在设置中撤销声音确认。主动记住的熟人声纹仅在这台 iPhone 上保留，直到你忘记它或删除来源记录。扫码配对才需要相机，导入微信记录只读取你选择的文件。",
+                    "Audio, text and voice features for identifying speakers are encrypted on this iPhone. You can forget your own voice in Settings. Other voices you choose to remember stay only on this iPhone until you forget them or delete the source record. The camera is used to scan pairing codes. WeChat import reads only files you select.")
           paragraph("主动导入的照片、音频、视频、识别文字和关联只在这台 iPhone 上加密保存，不同步、不备份，也不按录音期限清理。普通和私密资料分别去重。删除导入记录不会改动原文件。",
                     "Imported photos, audio, video, recognized text and links stay encrypted on this iPhone. They aren’t synced, backed up or subject to recording expiry. Private and non-private files are deduplicated separately. Deleting an import leaves your source file untouched.")
           paragraph("Tacit 不收集遥测，也不跟踪广告。运行状况在本机保留最近 7 天的事件类型和时间。分享诊断信息前可以预览。",

@@ -10,6 +10,8 @@ import top.jinso.tacit.R
  * and the glyph about 19dp, so a row of them lines up and matches the source icons beside them.
  */
 internal object PhIcons {
+    val UserSound: ImageVector @Composable get() = ImageVector.vectorResource(R.drawable.ph_user_sound)
+    val More: ImageVector @Composable get() = ImageVector.vectorResource(R.drawable.ph_dots_three)
     val Microphone: ImageVector @Composable get() = ImageVector.vectorResource(R.drawable.ph_microphone)
     val PhoneCall: ImageVector @Composable get() = ImageVector.vectorResource(R.drawable.ph_phone_call)
     val Subtitles: ImageVector @Composable get() = ImageVector.vectorResource(R.drawable.ph_subtitles)

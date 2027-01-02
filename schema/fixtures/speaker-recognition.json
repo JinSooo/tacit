@@ -1,0 +1,32 @@
+{
+  "directory": {
+    "namesNewestFirst": ["小满", "芽芽", "Mai", "小满", "mai", "小满同学", "芽芽", "夏至", "冬青"],
+    "queries": [
+      { "query": "", "indices": [[0, 3], [1, 6], [2], [4], [5], [7], [8]] },
+      { "query": "   ", "indices": [[0, 3], [1, 6], [2], [4], [5], [7], [8]] },
+      { "query": " 满 ", "indices": [[0, 3], [5]] },
+      { "query": " MAI ", "indices": [[2], [4]] },
+      { "query": "没教过", "indices": [] }
+    ],
+    "searchStartsAt": 7
+  },
+  "selection": [
+    { "case": "a long opening is bounded", "anchor": 0, "frames": [400000, 50000], "indices": [0], "count": 192000 },
+    { "case": "six seconds exactly", "anchor": 0, "frames": [96000], "indices": [0], "count": 96000 },
+    { "case": "short speech never qualifies", "anchor": 0, "frames": [95999], "indices": [], "count": 0 },
+    { "case": "cannot borrow the next speaker", "anchor": 1, "frames": [48000, 0, 144000], "indices": [], "count": 0 },
+    { "case": "ignore short interjections and other people", "anchor": 2, "frames": [48000, 0, 24000, 7950, 28000, 98000], "indices": [0, 2, 4], "count": 100000 },
+    { "case": "keep the selected line even if an earlier one fills the budget", "anchor": 1, "frames": [800000, 20000, 18000], "indices": [0, 1], "count": 192000 },
+    { "case": "no guessing after line removal", "anchor": 2, "frames": [144000], "indices": [], "count": 0 }
+  ],
+  "matches": [
+    { "case": "one similar voice", "scores": [0.76], "best": 0 },
+    { "case": "unknown voice", "scores": [0.55, 0.42], "best": null },
+    { "case": "competing names", "scores": [0.78, 0.72], "best": null },
+    { "case": "a clear winner", "scores": [0.4, 0.81, 0.57], "best": 1 },
+    { "case": "equal scores are ambiguous", "scores": [0.91, 0.91], "best": null },
+    { "case": "too close even above cutoff", "scores": [0.68, 0.49], "best": null },
+    { "case": "floor", "scores": [0.659], "best": null },
+    { "case": "no voices", "scores": [], "best": null }
+  ]
+}

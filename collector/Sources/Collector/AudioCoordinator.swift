@@ -1204,7 +1204,7 @@ final class AudioCoordinator: @unchecked Sendable {
     return storage
   }
 
-  private struct RecoveryPolicy {
+  struct RecoveryPolicy {
     let days: Int
     let purge: Date?
     let deleting: [String]
@@ -1220,7 +1220,7 @@ final class AudioCoordinator: @unchecked Sendable {
     }
   }
 
-  private func recoveryPolicy(on route: HubBinding.Route) async throws -> RecoveryPolicy {
+  func recoveryPolicy(on route: HubBinding.Route) async throws -> RecoveryPolicy {
     guard (try? config.hubRoute()) == route else { throw RecordingRecoveryError.expired }
     struct PolicyReply: Decodable {
       let retention_days: Int
@@ -1238,6 +1238,15 @@ final class AudioCoordinator: @unchecked Sendable {
         continuation.resume(returning: .init(days: reply.retention_days, purge: purge, deleting: reply.delete_conversations, device: device))
       }
     }
+  }
+
+  func withVoiceStore<T>(on route: HubBinding.Route, writing: Bool = false,
+                         perform: (Set<String>, AudioStore?) throws -> T) throws -> T {
+    if writing { try writeGate?.begin() }
+    defer { if writing { writeGate?.end() } }
+    guard !isShuttingDown, try config.hubRoute() == route else { throw RecordingRecoveryError.unavailable }
+    let (devices, storage) = try ConversationAudioSource(config: config, route: route).scope()
+    return try perform(devices, storage)
   }
 
   private func persistState() {

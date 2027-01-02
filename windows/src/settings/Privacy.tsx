@@ -4,6 +4,7 @@ import { Group, Setting } from "../ui/Controls";
 import { read } from "../useResource";
 import { settingsWords } from "../words";
 import { Link } from "./controls";
+import { SavedVoicesSetting } from "../record/FamiliarVoices";
 
 export function Privacy() {
   const days = read(api.audioRetention, { enabled: ready, key: () => String(generation()) });
@@ -30,6 +31,7 @@ export function Privacy() {
           value={length()}
           to={{ page: "audioRetention" }}
         />
+        <SavedVoicesSetting icon />
       </Group>
       <Group rows title={t("访问与保护", "Access and protection")}>
         <Link icon="book-open" title={t("AI 读过什么", "What AI has read")} to={{ page: "audit" }} />

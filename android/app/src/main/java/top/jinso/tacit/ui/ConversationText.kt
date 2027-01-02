@@ -381,6 +381,11 @@ internal fun ConversationReading(
     var savingLine by remember(conversationId) { mutableStateOf(false) }
     var lineError by remember(conversationId) { mutableStateOf(false) }
     var nameDraft by edits.name
+    val private = transcripts.any { it.sensitive }
+    val voiceEligible = currentVersion && !private && transcripts.none { row -> row.aliases.values.any { it.private } }
+    LaunchedEffect(voiceEligible) {
+        if (!voiceEligible && nameDraft?.teaching != null) nameDraft = nameDraft?.copy(teaching = null)
+    }
     var speakerPick by remember(conversationId) { mutableStateOf<SpeakerPick?>(null) }
     var savingSpeaker by remember(conversationId) { mutableStateOf(false) }
     fun speakerTitle(speaker: String) = speakerDisplayName(speaker, format.lang, strings)
@@ -415,7 +420,7 @@ internal fun ConversationReading(
     }
     fun saveName() {
         val editing = nameDraft ?: return
-        if (savingName || !editing.canSave) return
+        if (savingName || !editing.canSave || editing.teaching != null && !voiceEligible) return
         savingName = true
         nameError = false
         saveScope.launch {
@@ -423,8 +428,13 @@ internal fun ConversationReading(
                 withContext(Dispatchers.IO) {
                     val source = editing.source
                     val knownScene = audioController.listConversations().get().singleOrNull { source.recordId in it.recordIds }
-                    vault.setParticipantAlias(source.recordId, source.revisionId, source.lineIndex, editing.expected,
-                        editing.input, knownScene?.recordIds.orEmpty().toSet())
+                    val scene = knownScene?.recordIds.orEmpty().toSet()
+                    if (editing.teaching == null) {
+                        vault.setParticipantAlias(source.recordId, source.revisionId, source.lineIndex, editing.expected,
+                            editing.input, scene)
+                    } else {
+                        audioController.familiarVoices.teach(source, editing.expected, editing.input, scene, editing.teaching).get()
+                    }
                 }
                 editHints.recordAction(EditHints.Kind.CONVERSATION, completed = true)
                 nameDraft = null
@@ -437,8 +447,13 @@ internal fun ConversationReading(
     }
     val nameEditor: @Composable () -> Unit = {
         nameDraft?.let { editing ->
-            ParticipantNameEditor(editing, savingName, nameError,
-                change = { nameDraft = editing.copy(input = it) }, save = ::saveName)
+            Column(Modifier.fillMaxWidth()) {
+                ParticipantNameEditor(editing, savingName, nameError,
+                    change = { nameDraft = editing.withName(it) }, save = ::saveName)
+                if (voiceEligible) {
+                    VoiceEditorOptions(audioController, editing, savingName, notify) { updated -> nameDraft = updated }
+                }
+            }
         }
     }
     LaunchedEffect(content.vaultVersion, draft?.awaiting) {
@@ -584,7 +599,6 @@ internal fun ConversationReading(
         }
     }
 
-    val private = transcripts.any { it.sensitive }
     val summary = content.summary
     val canName = remember(turns, content, currentVersion) {
         currentVersion && turns.any { turn -> turn.sentences.any { sentence ->

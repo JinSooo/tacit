@@ -17,7 +17,20 @@ final class ConversationAliasEdit {
   private var expected: String?
   private var original: String
   private var request: (name: String, revision: String)?
-  var input: String
+  var input: String {
+    didSet {
+      if ConversationParticipantAlias.normalized(oldValue) != name { teach = false }
+    }
+  }
+  var review: VoiceReview?
+  var teach = false
+  private(set) var wroteName = false
+  var name: String? { ConversationParticipantAlias.normalized(input) }
+  var target: VoiceTarget? { revision == root ? .line(root, index) : nil }
+  var compare: Bool { original.isEmpty && !wroteName }
+  var needsName: Bool { name != original }
+  var wantsVoice: Bool { teach && review?.saved == false && name?.isEmpty == false && target != nil }
+  var editorHeight: CGFloat = 68
   var busy = false
   var error: String?
 
@@ -35,8 +48,17 @@ final class ConversationAliasEdit {
   }
 
   var canSave: Bool {
-    guard !busy, let name = ConversationParticipantAlias.normalized(input) else { return false }
-    return name != original
+    !busy && name != nil && (needsName || wantsVoice)
+  }
+
+  /// If model inference fails, the saved alias is already authoritative.
+  /// Retrying the voice must not write another alias or reuse a stale revision.
+  func nameSaved() {
+    guard let request else { return }
+    original = request.name
+    expected = request.revision
+    self.request = nil
+    wroteName = true
   }
 
   func payload() -> [String: Any]? {
@@ -48,6 +70,8 @@ final class ConversationAliasEdit {
   }
 
   func adopt(_ record: ConversationDetail.Raw) {
+    teach = false
+    review = nil
     let lines = (record.body as NSString).components(separatedBy: "\n")
     guard lines.indices.contains(index), ConversationParticipantAlias.number(in: lines[index]) == participant else { return }
     revision = record.revisionId ?? record.id
@@ -60,6 +84,8 @@ final class ConversationAliasEdit {
 
 struct ConversationAliasEditor: View {
   @Bindable var edit: ConversationAliasEdit
+  let store: ViewerStore
+  let eligible: Bool
   let save: () -> Void
   let cancel: () -> Void
   @FocusState private var focused: Bool
@@ -72,8 +98,12 @@ struct ConversationAliasEditor: View {
         .focused($focused)
         .disabled(edit.busy)
         .onSubmit { if edit.canSave { save() } }
+      if eligible, let target = edit.target, let library = FamiliarVoiceLibrary(store: store, route: edit.binding) {
+        VoiceEditor(edit: edit, target: target, library: library, store: store)
+          .disabled(edit.busy)
+      }
       if let error = edit.error {
-        Text(error).font(.system(size: TextSize.meta)).foregroundStyle(Palette.attention).lineLimit(1)
+        Text(error).font(.system(size: TextSize.meta)).foregroundStyle(Palette.attention).lineLimit(2)
       }
       HStack(spacing: 8) {
         Spacer()
@@ -83,6 +113,10 @@ struct ConversationAliasEditor: View {
       }
     }
     .padding(.vertical, 8)
+    .fixedSize(horizontal: false, vertical: true)
+    .onGeometryChange(for: CGFloat.self) { $0.size.height.rounded(.up) } action: { height in
+      if height > 0 { edit.editorHeight = height }
+    }
     .task { focused = true }
     .onKeyPress(.escape) {
       guard !edit.busy else { return .ignored }

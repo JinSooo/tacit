@@ -28,7 +28,7 @@ let package = Package(
     // 测试直接运行构建产物，不在 app 包内；只有测试使用本地 vendor 的 rpath。
     .testTarget(name: "AudioWorkerTests", dependencies: ["ra-audio-worker", "AudioAnalysis", "AudioShadow", "AudioStore", "CollectorCore"], swiftSettings: v5,
       linkerSettings: [.unsafeFlags(["-L", lib, "-Xlinker", "-rpath", "-Xlinker", lib])]),
-    .executableTarget(name: "Collector", dependencies: ["CollectorCore", "AudioStore", "CSherpa"],
+    .executableTarget(name: "Collector", dependencies: ["CollectorCore", "AudioStore", "AudioAnalysis", "CSherpa"],
       swiftSettings: v5 + [.unsafeFlags(["-F", sparkle])],
       linkerSettings: [.unsafeFlags(["-L", lib, "-F", sparkle, "-framework", "Sparkle", "-Xlinker", "-rpath", "-Xlinker", "@executable_path/../Frameworks"])]),
     .testTarget(name: "CollectorTests", dependencies: ["Collector"], swiftSettings: v5 + [.unsafeFlags(["-F", sparkle])],

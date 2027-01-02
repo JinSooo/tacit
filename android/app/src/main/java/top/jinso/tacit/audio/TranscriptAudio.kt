@@ -2,6 +2,8 @@ package top.jinso.tacit.audio
 
 import org.json.JSONObject
 
+internal fun String.hasSpeechMask() = "[已脱敏" in this || contains("[redacted", ignoreCase = true)
+
 internal data class TranscriptAudio(
     val recordId: String,
     val clipId: String,
@@ -14,7 +16,10 @@ internal data class TranscriptAudio(
     fun usesClip(matches: (String) -> Boolean) = matches(clipId) || continuation?.let { matches(it.clipId) } == true
 }
 
-internal data class RetainedUtterance(val audio: TranscriptAudio, val expiresAt: Long?, val quiet: Boolean = false)
+internal data class RetainedUtterance(
+    val audio: TranscriptAudio, val expiresAt: Long?, val quiet: Boolean = false,
+    val processingExpiresAt: Long? = expiresAt,
+)
 
 internal data class TranscriptParticipant(val conversationId: String, val number: Int)
 internal data class TranscriptDetail(
@@ -51,7 +56,7 @@ internal fun retainedTranscriptAudio(
     return buildMap {
         rows.forEachIndexed { index, row ->
             val text = row.optString("text")
-            if (text.none(Char::isLetterOrDigit) || "[已脱敏" in text) return@forEachIndexed
+            if (text.none(Char::isLetterOrDigit) || text.hasSpeechMask()) return@forEachIndexed
             val range = ranges[index]
             // A diarization overlap can contain a different speaker or a redacted line. Never replay the overlap.
             val overlapping = ranges.withIndex().filter { (other, span) ->

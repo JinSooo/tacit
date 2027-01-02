@@ -917,6 +917,7 @@ export function confirm(p: {
   submit: () => Promise<unknown>;
   done?: Click;
   danger?: boolean;
+  allowed?: () => boolean;
 }) {
   function Confirmation() {
     const job = action();
@@ -948,7 +949,7 @@ export function confirm(p: {
       </Modal>
     );
   }
-  present(() => <Confirmation />);
+  present(() => <Confirmation />, p.allowed);
 }
 
 export function Disclosure(p: Children & { title: string; id?: string; expanded?: boolean; detail?: string }) {

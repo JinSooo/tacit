@@ -1,4 +1,5 @@
-import { computed, signal } from "nsh";
+import { cleanup, computed, signal } from "nsh";
+import { VoiceEditor, voiceReview } from "./FamiliarVoices";
 import { ulid } from "../../../packages/record/identity";
 import {
   correctionKey,
@@ -88,12 +89,24 @@ export function LineEditor(p: { edit: LineEdit; opening: HistoryRecord }) {
     job = action();
   const normal = computed(() => (naming ? normalizeParticipantName(input()) : normalizedLineText(input())));
   const composing = signal(false);
+  const local = () => naming && !p.opening.sync_copy && p.opening.sensitivity !== "private" &&
+    !target().record.segment_cut && p.opening.source === "windows.audio";
+  const voice = voiceReview(target, () => local() && !gone() && !needsRefresh(), () => normal() ?? undefined);
+  const failedVoice = signal(false);
+  const written = signal<{ name: string; revision: string }>();
+  cleanup(() => { if (written()) refresh(); });
+  function change(value: string) {
+    if (naming && normalizeParticipantName(value) !== normal()) voice.choose(false);
+    failedVoice.set(false);
+    input.set(value);
+  }
   const disabled = () =>
     composing() ||
     !canEdit() ||
     job.busy() ||
     gone() ||
-    (!needsRefresh() && (normal() == null || normal() === (naming ? (target().alias ?? "") : target().text.trim())));
+    (!needsRefresh() && (normal() == null || (!voice.selected() &&
+      normal() === (naming ? (written()?.name ?? target().alias ?? "") : target().text.trim()))));
   let request: { key: string; id: string; at: string } | undefined;
   async function adopt() {
     const fresh = await api.conversation(p.opening.id);
@@ -105,6 +118,9 @@ export function LineEditor(p: { edit: LineEdit; opening: HistoryRecord }) {
     }
     if (row.source.revision_id === request?.id) return true;
     target.set(row);
+    written.set(undefined);
+    failedVoice.set(false);
+    voice.choose(false);
     request = undefined;
     newer.set(true);
     return false;
@@ -118,17 +134,25 @@ export function LineEditor(p: { edit: LineEdit; opening: HistoryRecord }) {
     if (request?.key !== key) request = { key, ...newRevision() };
     try {
       if (naming) {
-        await api.participantAlias(record.id, {
-          v: 1,
-          record_id: record.id,
-          revision_id,
-          line_index,
-          alias_revision: request.id,
-          name: normal()!,
-          expected_alias_revision:
-            record.participant_aliases?.find((alias) => alias.participant === row.participant)?.alias_revision ?? null,
-        });
-        completeHint("conversation");
+        const name = normal()!, teach = voice.selected();
+        if (name !== (written()?.name ?? row.alias ?? "")) {
+          await api.participantAlias(record.id, {
+            v: 1,
+            record_id: record.id,
+            revision_id,
+            line_index,
+            alias_revision: request.id,
+            name,
+            expected_alias_revision: written()?.revision ??
+              record.participant_aliases?.find((alias) => alias.participant === row.participant)?.alias_revision ?? null,
+          });
+          written.set({ name, revision: request.id });
+          completeHint("conversation");
+        }
+        if (teach && !(await voice.remember(row, name).catch(() => false))) {
+          failedVoice.set(true);
+          return false;
+        }
       } else {
         const meta = { expected_revision_id: revision_id, line_index, original_text: row.text };
         const result = replaceLine({ id: revision_id, body: record.body }, meta, input());
@@ -146,6 +170,7 @@ export function LineEditor(p: { edit: LineEdit; opening: HistoryRecord }) {
     if (!disabled())
       void job.run(write, (ok) => {
         if (ok) {
+          written.set(undefined);
           dismiss();
           refresh();
         }
@@ -177,10 +202,16 @@ export function LineEditor(p: { edit: LineEdit; opening: HistoryRecord }) {
         autofocus
         label={label}
         value={input()}
-        change={input.set}
+        change={change}
         disabled={job.busy() || gone()}
         submit={save}
       />
+      {local() && !gone() ? (
+        <VoiceEditor review={voice} row={target()} name={normal() ?? undefined} use={change} disabled={job.busy()} />
+      ) : null}
+      {failedVoice() ? (
+        <Hint danger>{t("名字已保存，但没有记住声音。可再次保存或取消。", "Name saved. The voice couldn’t be saved. Try saving again or cancel.")}</Hint>
+      ) : null}
       {gone() ? (
         <>
           <Hint danger>{t("这句已经不在了，可以复制刚才的输入。", "This line is gone. You can copy your draft.")}</Hint>

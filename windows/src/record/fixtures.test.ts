@@ -8,6 +8,8 @@ import pauses from "../../../schema/fixtures/conversation-reading-pauses.json";
 import repeats from "../../../schema/fixtures/conversation-reading-repeats.json";
 import shares from "../../../schema/fixtures/conversation-share.json";
 import speakers from "../../../schema/fixtures/conversation-speaker-correction.json";
+import voices from "../../../schema/fixtures/speaker-recognition.json";
+import { voiceDirectory, voiceSearchStartsAt } from "./voiceDirectory";
 import summaries from "../../../schema/fixtures/conversation-summary-preview.json";
 import { chapterStarts, readingOmissions, readingText, summaryPreview } from "../../../packages/record/conversation-reading";
 import { replaceLine, replaceSpeaker, speakerChoices } from "../../../packages/record/conversation-line";
@@ -154,4 +156,12 @@ test("a paragraph is heard up to the next one, and only where both places are ce
 
 test("shared speaker-title examples disambiguate people who have the same alias", () => {
   for (const { choices, titles } of speakers.titles) expect(speakerTitles(choices, "zh")).toEqual(titles);
+});
+
+test("voice directory preserves distinct names, source order and duplicate samples", () => {
+  const samples = voices.directory.namesNewestFirst.map((name, id) => ({ name, id }));
+  expect(voiceSearchStartsAt).toBe(voices.directory.searchStartsAt);
+  for (const { query, indices } of voices.directory.queries) {
+    expect(voiceDirectory(samples, query).map(group => group.samples.map(row => row.id))).toEqual(indices);
+  }
 });

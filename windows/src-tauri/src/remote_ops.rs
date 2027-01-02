@@ -1101,7 +1101,7 @@ async fn fetch_remote_record(
     Ok(reply)
 }
 
-async fn read_record_pages<F>(request: Value, send: impl Fn(Value) -> F) -> Result<HubResponse, String>
+pub(crate) async fn read_record_pages<F>(request: Value, send: impl Fn(Value) -> F) -> Result<HubResponse, String>
 where
     F: std::future::Future<Output = Result<HubResponse, String>>,
 {

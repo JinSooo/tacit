@@ -12,6 +12,7 @@
 
 pub mod codec;
 pub mod consent;
+pub(crate) mod familiar;
 pub mod host;
 pub mod logic;
 mod meeting;

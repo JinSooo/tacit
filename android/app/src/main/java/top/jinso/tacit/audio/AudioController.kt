@@ -80,6 +80,7 @@ class AudioController internal constructor(
     constructor(context: Context) : this(lazy { AudioRuntime.get(context) })
 
     private val runtime by runtimeProvider
+    internal val familiarVoices by lazy { FamiliarVoices(runtime) }
     internal val packing get() = runtime.packing
     fun start(activity: Activity) = start(activity, restoring = false)
 
@@ -546,6 +547,9 @@ internal class AudioRuntime private constructor(val app: TacitApp) {
     }, voiceSweepAllowed = { barrier.done }, segmentIdle = { app.vault.segmentJournal.status() == null },
         finishExplicitClear = { before, refs -> app.vault.finishExplicitAudio(before, refs) },
         readFragmentClips = { app.vault.audioFragmentClips() })
+    fun canEditRecording() = !clearingAudio && !pendingWrites.hasQueuedDeletion && !storage.activityAudioPending &&
+        !app.vault.hasPendingRemoteAudio() && app.vault.pendingExplicitAudio() == null
+
     internal val segmentDelete get() = app.library.segments
     private val recordings = LocalRecordings(store, ::retentionDays)
     val ledger = recordings.ledger

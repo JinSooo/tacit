@@ -4,6 +4,34 @@ import XCTest
 @testable import CollectorCore
 
 final class ViewerFeedbackTests: XCTestCase {
+  @MainActor func testFamiliarVoiceRetryKeepsTheCommittedNameAndRequiresConsentForANewOne() throws {
+    let values: [String: Any] = ["id": "sample", "t_start": "09:00", "body": "对方 1：早上好"]
+    let raw = try HubJSON.decoder().decode(ConversationDetail.Raw.self, from: JSONSerialization.data(withJSONObject: values))
+    let row = ConversationTranscript.RawLine(record: raw, index: 0, text: raw.body, before: nil)
+    let edit = try XCTUnwrap(ConversationAliasEdit(row: row, binding: .local))
+    edit.review = VoiceReview(seconds: 8, saved: false, match: nil, canBrowse: true)
+    edit.input = "小满"
+    XCTAssertTrue(edit.canSave)
+    XCTAssertFalse(edit.wantsVoice)
+    edit.teach = true
+    let revision = try XCTUnwrap(edit.payload()?["alias_revision"] as? String)
+    edit.nameSaved()
+    XCTAssertFalse(edit.needsName)
+    XCTAssertTrue(edit.canSave)
+    XCTAssertTrue(edit.wantsVoice)
+    edit.input = "冬青"
+    XCTAssertFalse(edit.teach)
+    XCTAssertTrue(edit.needsName)
+    XCTAssertEqual(edit.payload()?["expected_alias_revision"] as? String, revision)
+    edit.input = "小满"
+    XCTAssertFalse(edit.canSave)
+    edit.teach = true
+    XCTAssertTrue(edit.canSave)
+    edit.adopt(raw)
+    XCTAssertNil(edit.review)
+    XCTAssertFalse(edit.teach)
+  }
+
   func testAppearanceAcrossInstallAndUpgrade() throws {
     struct Example: Decodable { let existing: Bool; let saved: String?; let expected: String }
     let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent()

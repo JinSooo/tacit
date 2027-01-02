@@ -253,6 +253,7 @@ extension Library {
       let wasAdmitted = talk.admitted
       talk.lines = groups[0]
       talk.speakerNames = nil
+      talk.remembered = nil
       talk.localAliasRevisions = nil
       talk.activityDescription = nil
       talk.recheckAfterCut()

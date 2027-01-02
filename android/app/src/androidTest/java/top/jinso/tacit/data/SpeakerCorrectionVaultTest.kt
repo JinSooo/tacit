@@ -10,6 +10,10 @@ import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
 import top.jinso.tacit.audio.EncryptedAudioStore
+import top.jinso.tacit.audio.PreparedVoice
+import top.jinso.tacit.audio.TranscriptAudio
+import top.jinso.tacit.audio.VoicePart
+import top.jinso.tacit.audio.VoiceSource
 import top.jinso.tacit.core.Draft
 import top.jinso.tacit.core.Ids
 import top.jinso.tacit.core.LINE_CORRECTION_CONFLICT
@@ -184,6 +188,106 @@ class SpeakerCorrectionVaultTest {
         assertEquals(before, snapshot(EncryptedAudioStore(context)))
     }
 
+    @Test fun familiarVoiceRequiresExplicitConsentAndDoesNotReplaceTheNameOrTheOriginal() = isolated {
+        val clip = UUID.randomUUID().toString()
+        val root = checkNotNull(vault.ingest(Draft(Sources.AUDIO, "Fixture", body, method = "asr", sourceRef = "audio:$clip")))
+        val source = VoiceSource(root, "1", 1, listOf(VoicePart(TranscriptAudio(root, clip, 1, 0, 96_000), 96_000)))
+        val teaching = PreparedVoice(source, FloatArray(512) { 1f })
+        vault.setParticipantAlias(root, root, 1, null, "小满", emptySet())
+        val original = vault.participantAliases(root, body).getValue("1")
+        assertTrue(vault.savedVoices(true).isEmpty())
+        vault.setParticipantAlias(root, root, 1, original.revision, "小满", emptySet(), teaching)
+        vault.close()
+        vault = Vault(context, prefs)
+        val row = vault.savedVoices(true).single()
+        assertEquals("小满", row.name)
+        assertEquals(512, row.vector.size)
+        assertTrue(vault.savedVoices().single().vector.isEmpty())
+        assertEquals(original, vault.participantAliases(root, body)["1"])
+        assertEquals(body, vault.get(root)?.body)
+        assertTrue(runCatching { vault.setParticipantAlias(root, root, 1, original.revision, "新名", emptySet(), teaching) }.isFailure)
+        assertEquals(original, vault.participantAliases(root, body)["1"])
+        vault.editVoice(row.id, row.name, null)
+        vault.editVoice(row.id, row.name, null)
+        assertTrue(vault.savedVoices().isEmpty())
+        assertEquals("小满", vault.participantAliases(root, body)["1"]?.name)
+        vault.setParticipantAlias(root, root, 1, original.revision, "小满", emptySet(), teaching)
+        assertEquals(1, vault.savedVoices().size)
+        assertTrue(vault.delete(root) > 0)
+        vault.close()
+        vault = Vault(context, prefs)
+        assertTrue(vault.savedVoices(true).isEmpty())
+        assertTrue(runCatching { vault.setParticipantAlias(root, root, 1, original.revision, "重试", emptySet(), teaching) }.isFailure)
+    }
+
+    @Test fun anotherFileInTheSameSceneCannotRecommendItselfAndPrivateHistoryStaysOut() = isolated {
+        val scene = UUID.randomUUID().toString()
+        fun recording(clip: String, sceneID: String, private: Boolean = false) = checkNotNull(vault.ingest(
+            Draft(Sources.AUDIO, "Fixture", body, method = "asr", private = private, sourceRef = "audio:$clip",
+                conversationScene = sceneID)))
+        val clip = UUID.randomUUID().toString()
+        val root = recording(clip, scene)
+        val same = recording(UUID.randomUUID().toString(), scene)
+        val other = recording(UUID.randomUUID().toString(), UUID.randomUUID().toString())
+        val source = VoiceSource(root, "1", 1, listOf(VoicePart(TranscriptAudio(root, clip, 1, 0, 96_000), 96_000)))
+        vault.setParticipantAlias(root, root, 1, null, "小满", emptySet(), PreparedVoice(source, FloatArray(512) { 1f }))
+        assertTrue(vault.savedVoices(true, same).isEmpty())
+        val entry = vault.savedVoices(true, other).single()
+        assertEquals(root, entry.root)
+        recording(UUID.randomUUID().toString(), scene, private = true)
+        assertTrue(vault.savedVoices(true, other).isEmpty())
+        assertEquals(entry.id, vault.savedVoices().single().id)
+        assertTrue(vault.savedVoices(picking = true).isEmpty())
+        vault.editVoice(entry.id, entry.name, null)
+        assertTrue(vault.savedVoices().isEmpty())
+    }
+
+    @Test fun directoryRenameAffectsOneVoiceAndCannotOverwriteOrResurrectIt() = isolated {
+        fun teach(): String {
+            val clip = UUID.randomUUID().toString()
+            val root = checkNotNull(vault.ingest(Draft(Sources.AUDIO, "Fixture", body, method = "asr", sourceRef = "audio:$clip")))
+            val source = VoiceSource(root, "1", 1, listOf(VoicePart(TranscriptAudio(root, clip, 1, 0, 96_000), 96_000)))
+            vault.setParticipantAlias(root, root, 1, null, "小满", emptySet(), PreparedVoice(source, FloatArray(512) { 1f }))
+            return root
+        }
+        val first = teach()
+        val second = teach()
+        val row = vault.savedVoices(true).single { it.root == first }
+        val alias = vault.participantAliases(first, body).getValue("1")
+        for (input in listOf("", "我", "对方 3", " 名字 ")) {
+            assertTrue(runCatching { vault.editVoice(row.id, row.name, input) }.isFailure)
+        }
+        vault.editVoice(row.id, row.name, "夏至")
+        vault.close()
+        vault = Vault(context, prefs)
+        assertTrue(runCatching { vault.editVoice(row.id, row.name, null) }.isFailure)
+        assertTrue(runCatching { vault.editVoice(row.id, row.name, "冬青") }.isFailure)
+        assertEquals(alias, vault.participantAliases(first, body).getValue("1"))
+        val names = vault.savedVoices(true, picking = true)
+        assertEquals("小满", names.single { it.root == second }.name)
+        assertEquals("夏至", names.single { it.id == row.id }.name)
+        assertTrue(row.vector.contentEquals(names.single { it.id == row.id }.vector))
+        assertTrue(vault.delete(first) > 0)
+        assertTrue(runCatching { vault.editVoice(row.id, "夏至", "麦冬") }.isFailure)
+        assertEquals(second, vault.savedVoices().single().root)
+    }
+
+    @Test fun privateMismatchedAndCorrectedSourcesCannotLeaveAVoiceOrChangeName() = isolated {
+        for (mode in listOf("private", "other", "corrected", "invalid")) {
+            val clip = UUID.randomUUID().toString()
+            val root = checkNotNull(vault.ingest(Draft(Sources.AUDIO, "Fixture $mode", body, method = "asr",
+                private = mode == "private", sourceRef = "audio:$clip")))
+            val origin = if (mode == "other") "another" else clip
+            val source = VoiceSource(root, "1", 1, listOf(VoicePart(TranscriptAudio(root, origin, 1, 0, 96_000), 96_000)))
+            if (mode == "corrected") vault.correctConversationSpeaker(root,
+                TranscriptLineCorrection(root, 1, "Bring the blue paper.", "对方 1"), "我")
+            val teaching = PreparedVoice(source, FloatArray(512) { if (mode == "invalid") 0f else 1f })
+            assertTrue(mode, runCatching { vault.setParticipantAlias(root, root, 1, null, "小满", emptySet(), teaching) }.isFailure)
+            assertTrue(vault.savedVoices(true).isEmpty())
+            assertTrue(vault.participantAliases(root, body).isEmpty())
+        }
+    }
+
     private fun Fixture.snapshot(store: EncryptedAudioStore): List<String> {
         val dir = File(context.noBackupFilesDir, "audio")
         // The index database is compared by what it reads back below; its pages and log change on every open.
@@ -198,7 +302,7 @@ class SpeakerCorrectionVaultTest {
 
     private class Fixture(val context: Context) {
         val prefs = Preferences(context).apply { setEnabled(Sources.AUDIO, true) }
-        val vault = Vault(context, prefs)
+        var vault = Vault(context, prefs)
     }
 
     private fun Fixture.transcript() = requireNotNull(vault.ingest(Draft(Sources.AUDIO, "Fixture", body,

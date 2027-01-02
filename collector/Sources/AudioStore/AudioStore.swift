@@ -693,6 +693,8 @@ public final class AudioStore {
       .union(removed)
     // 已不在本机的目录也可以确认删除，仍在录的不能 ack。
     let absent = originals.filter { id in !blocked.contains(id) && !all.contains { $0.id == id && $0.status == .open } }
+    // A record can outlive its audio. Only explicit record deletion revokes a taught voice.
+    for reference in absent { try forgetVoices(recording: reference) }
     return (Array(Set(deleted + gone + absent)), purgeComplete)
   }
   package func unlistedAudio(in meta: AudioMetadata) throws -> [String] {
